@@ -21,10 +21,10 @@ message("OSRM smoke test passed.")
 library(sf)
 library(osrm)
 
-# options(
-#   osrm.server = "http://127.0.0.1:5000/",
-#   osrm.profile = "driving"
-# )
+options(
+  osrm.server = "http://127.0.0.1:5000/",
+  osrm.profile = "driving"
+)
 
 pts <- data.frame(
   id = paste0("p", 1:5),
@@ -75,10 +75,10 @@ arlington_sf <- st_as_sf(
 # Draw 5, 10, 15, 20, 25, 30 minute driving isochrones
 iso <- osrmIsochrone(
   loc = arlington_sf,
-  breaks = seq(0, 30, by = 5),
-  # breaks = 10,
-  n=50000,
-  osrm.profile = "foot"
+  # breaks = seq(0, 30, by = 5),
+  breaks = 60,
+  n=2000,
+  osrm.profile = "driving"
 )
 
 # Inspect result

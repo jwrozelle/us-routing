@@ -1,0 +1,58 @@
+schema_name,object_name,constraint_name,constraint_type,constraint_definition
+admin,pharmacy_locations,pharmacy_locations_pkey,primary_key,PRIMARY KEY (addresskey)
+admin,pharmacy_tract_2020,pharmacy_tract_2020_pkey,primary_key,PRIMARY KEY (addresskey)
+admin,tract_2020_enviroatlas_centroids,tract_2020_enviroatlas_centroids_pkey,primary_key,PRIMARY KEY (geoid)
+admin,tract_attributes_acs5_18to22,tract_attributes_acs5_18to22_pkey,primary_key,"PRIMARY KEY (""GEOID"")"
+analysis,phar_tract20_new_psa,phar_tract20_new_psa_pkey,primary_key,"PRIMARY KEY (geoid, ncpdp_id, year)"
+analysis,phar_tract20_worse_psa,phar_tract20_worse_psa_pkey,primary_key,"PRIMARY KEY (geoid, ncpdp_id, year)"
+analysis,tract2020_psa,tract2020_psa_pkey,primary_key,"PRIMARY KEY (geoid, year)"
+public,spatial_ref_sys,spatial_ref_sys_pkey,primary_key,PRIMARY KEY (srid)
+raw,tract22_cb_5m,tract22_cb_5m_pkey,primary_key,PRIMARY KEY (geoid)
+raw,tract_20to22_ctdata,tract_20to22_ctdata_pkey,primary_key,"PRIMARY KEY (tract_fips_2020, tract_fips_2022)"
+raw,tract_23_ruca,tract_23_ruca_pkey,primary_key,PRIMARY KEY (tract_fips20)
+tiger,addr,addr_pkey,primary_key,PRIMARY KEY (gid)
+tiger,addrfeat,addrfeat_pkey,primary_key,PRIMARY KEY (gid)
+tiger,bg,bg_pkey,primary_key,PRIMARY KEY (bg_id)
+tiger,county,pk_tiger_county,primary_key,PRIMARY KEY (cntyidfp)
+tiger,county,uidx_county_gid,unique,UNIQUE (gid)
+tiger,county_lookup,county_lookup_pkey,primary_key,"PRIMARY KEY (st_code, co_code)"
+tiger,countysub_lookup,countysub_lookup_pkey,primary_key,"PRIMARY KEY (st_code, co_code, cs_code)"
+tiger,cousub,cousub_pkey,primary_key,PRIMARY KEY (cosbidfp)
+tiger,cousub,uidx_cousub_gid,unique,UNIQUE (gid)
+tiger,direction_lookup,direction_lookup_pkey,primary_key,PRIMARY KEY (name)
+tiger,edges,edges_pkey,primary_key,PRIMARY KEY (gid)
+tiger,faces,faces_pkey,primary_key,PRIMARY KEY (gid)
+tiger,featnames,featnames_pkey,primary_key,PRIMARY KEY (gid)
+tiger,geocode_settings,geocode_settings_pkey,primary_key,PRIMARY KEY (name)
+tiger,geocode_settings_default,geocode_settings_default_pkey,primary_key,PRIMARY KEY (name)
+tiger,loader_lookuptables,loader_lookuptables_pkey,primary_key,PRIMARY KEY (lookup_name)
+tiger,loader_platform,loader_platform_pkey,primary_key,PRIMARY KEY (os)
+tiger,loader_variables,loader_variables_pkey,primary_key,PRIMARY KEY (tiger_year)
+tiger,pagc_gaz,pagc_gaz_pkey,primary_key,PRIMARY KEY (id)
+tiger,pagc_lex,pagc_lex_pkey,primary_key,PRIMARY KEY (id)
+tiger,pagc_rules,pagc_rules_pkey,primary_key,PRIMARY KEY (id)
+tiger,place,place_pkey,primary_key,PRIMARY KEY (plcidfp)
+tiger,place,uidx_tiger_place_gid,unique,UNIQUE (gid)
+tiger,place_lookup,place_lookup_pkey,primary_key,"PRIMARY KEY (st_code, pl_code)"
+tiger,secondary_unit_lookup,secondary_unit_lookup_pkey,primary_key,PRIMARY KEY (name)
+tiger,state,pk_tiger_state,primary_key,PRIMARY KEY (statefp)
+tiger,state,uidx_tiger_state_gid,unique,UNIQUE (gid)
+tiger,state,uidx_tiger_state_stusps,unique,UNIQUE (stusps)
+tiger,state_lookup,state_lookup_pkey,primary_key,PRIMARY KEY (st_code)
+tiger,state_lookup,state_lookup_abbrev_key,unique,UNIQUE (abbrev)
+tiger,state_lookup,state_lookup_name_key,unique,UNIQUE (name)
+tiger,state_lookup,state_lookup_statefp_key,unique,UNIQUE (statefp)
+tiger,street_type_lookup,street_type_lookup_pkey,primary_key,PRIMARY KEY (name)
+tiger,tabblock,tabblock_pkey,primary_key,PRIMARY KEY (tabblock_id)
+tiger,tabblock20,pk_tabblock20,primary_key,PRIMARY KEY (geoid)
+tiger,tract,tract_pkey,primary_key,PRIMARY KEY (tract_id)
+tiger,zcta5,pk_tiger_zcta5_zcta5ce,primary_key,"PRIMARY KEY (zcta5ce, statefp)"
+tiger,zip_lookup,zip_lookup_pkey,primary_key,PRIMARY KEY (zip)
+tiger,zip_lookup_base,zip_lookup_base_pkey,primary_key,PRIMARY KEY (zip)
+tiger,zip_state,zip_state_pkey,primary_key,"PRIMARY KEY (zip, stusps)"
+tiger,zip_state_loc,zip_state_loc_pkey,primary_key,"PRIMARY KEY (zip, stusps, place)"
+topology,layer,layer_topology_id_fkey,foreign_key,FOREIGN KEY (topology_id) REFERENCES topology(id)
+topology,layer,layer_pkey,primary_key,"PRIMARY KEY (topology_id, layer_id)"
+topology,layer,layer_schema_name_table_name_feature_column_key,unique,"UNIQUE (schema_name, table_name, feature_column)"
+topology,topology,topology_pkey,primary_key,PRIMARY KEY (id)
+topology,topology,topology_name_key,unique,UNIQUE (name)

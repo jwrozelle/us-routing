@@ -388,6 +388,5 @@ tract_pw_centroids.sf <- sf::st_sf(
 
 tract_pw_centroids.sf$pw_used_fallback <- !has_pw
 
-
 saveRDS(tract_pw_centroids.sf, file.path(scratch_dir, "Data", "Geo", "USA", "tract_2020_enviroatlas_centroids", "tract_2020_centroids_enviroatlas.rds"))
 

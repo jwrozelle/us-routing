@@ -1,0 +1,12 @@
+---
+title: "Connecticut 2020 to 2022 Census Tract Crosswalk"
+format: html
+---
+
+In 2022, Connecticut switched from Counties to Planning Areas. This adjustment resulted in cascading changes to some boundaries and the GEOIDs of administrative geographic units. This code is intended to create a crosswalk between 2020 and 2022 Census geographies in Connecticut.
+
+Although the census does provide some crosswalks
+
+```{r}
+
+```

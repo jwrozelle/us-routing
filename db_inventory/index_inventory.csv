@@ -1,0 +1,125 @@
+schema_name,object_name,index_name,index_definition
+admin,pharmacy_locations,pharmacy_locations_addresskey_idx,CREATE INDEX pharmacy_locations_addresskey_idx ON admin.pharmacy_locations USING btree (addresskey)
+admin,pharmacy_locations,pharmacy_locations_geom_gix,CREATE INDEX pharmacy_locations_geom_gix ON admin.pharmacy_locations USING gist (geom)
+admin,pharmacy_locations,pharmacy_locations_geom_idx,CREATE INDEX pharmacy_locations_geom_idx ON admin.pharmacy_locations USING gist (geom)
+admin,pharmacy_locations,pharmacy_locations_pkey,CREATE UNIQUE INDEX pharmacy_locations_pkey ON admin.pharmacy_locations USING btree (addresskey)
+admin,pharmacy_tract_2020,pharmacy_tract_2020_pkey,CREATE UNIQUE INDEX pharmacy_tract_2020_pkey ON admin.pharmacy_tract_2020 USING btree (addresskey)
+admin,pharmacy_tract_2020,pharmacy_tract_2020_tract_geoid_idx,CREATE INDEX pharmacy_tract_2020_tract_geoid_idx ON admin.pharmacy_tract_2020 USING btree (tract_geoid)
+admin,tract_2020_enviroatlas_centroids,tract_2020_enviroatlas_centroids_geoid_idx,CREATE INDEX tract_2020_enviroatlas_centroids_geoid_idx ON admin.tract_2020_enviroatlas_centroids USING btree (geoid)
+admin,tract_2020_enviroatlas_centroids,tract_2020_enviroatlas_centroids_geom_gix,CREATE INDEX tract_2020_enviroatlas_centroids_geom_gix ON admin.tract_2020_enviroatlas_centroids USING gist (geom)
+admin,tract_2020_enviroatlas_centroids,tract_2020_enviroatlas_centroids_pkey,CREATE UNIQUE INDEX tract_2020_enviroatlas_centroids_pkey ON admin.tract_2020_enviroatlas_centroids USING btree (geoid)
+admin,tract_attributes_acs5_18to22,tract_attributes_acs5_18to22_pkey,"CREATE UNIQUE INDEX tract_attributes_acs5_18to22_pkey ON admin.tract_attributes_acs5_18to22 USING btree (""GEOID"")"
+analysis,phar_tract20_new_psa,phar_tract20_new_psa_pkey,"CREATE UNIQUE INDEX phar_tract20_new_psa_pkey ON analysis.phar_tract20_new_psa USING btree (geoid, ncpdp_id, year)"
+analysis,phar_tract20_new_psa,phar_tract20_new_psa_year_ncpdp_idx,"CREATE INDEX phar_tract20_new_psa_year_ncpdp_idx ON analysis.phar_tract20_new_psa USING btree (year, ncpdp_id)"
+analysis,phar_tract20_worse_psa,phar_tract20_worse_psa_pkey,"CREATE UNIQUE INDEX phar_tract20_worse_psa_pkey ON analysis.phar_tract20_worse_psa USING btree (geoid, ncpdp_id, year)"
+analysis,phar_tract20_worse_psa,phar_tract20_worse_psa_year_ncpdp_idx,"CREATE INDEX phar_tract20_worse_psa_year_ncpdp_idx ON analysis.phar_tract20_worse_psa USING btree (year, ncpdp_id)"
+analysis,pharmacy_year_locations_4326,pharmacy_year_locations_4326_addresskey_idx,CREATE INDEX pharmacy_year_locations_4326_addresskey_idx ON analysis.pharmacy_year_locations_4326 USING btree (addresskey)
+analysis,pharmacy_year_locations_4326,pharmacy_year_locations_4326_geom_gix,CREATE INDEX pharmacy_year_locations_4326_geom_gix ON analysis.pharmacy_year_locations_4326 USING gist (geom_4326)
+analysis,pharmacy_year_locations_4326,pharmacy_year_locations_4326_year_idx,CREATE INDEX pharmacy_year_locations_4326_year_idx ON analysis.pharmacy_year_locations_4326 USING btree (year)
+analysis,pharmacy_year_locations_4326,pharmacy_year_locations_4326_year_ncpdpid_idx,"CREATE INDEX pharmacy_year_locations_4326_year_ncpdpid_idx ON analysis.pharmacy_year_locations_4326 USING btree (year, ncpdpid)"
+analysis,tract2020_psa,tract2020_psa_pkey,"CREATE UNIQUE INDEX tract2020_psa_pkey ON analysis.tract2020_psa USING btree (geoid, year)"
+analysis,tract2020_psa,tract2020_psa_year_idx,CREATE INDEX tract2020_psa_year_idx ON analysis.tract2020_psa USING btree (year)
+analysis,tract_2020_enviroatlas_centroids_4326,tract_2020_enviroatlas_centroids_4326_geom_gix,CREATE INDEX tract_2020_enviroatlas_centroids_4326_geom_gix ON analysis.tract_2020_enviroatlas_centroids_4326 USING gist (geom_4326)
+analysis,tract_2020_enviroatlas_centroids_4326,tract_2020_enviroatlas_centroids_4326_state_idx,"CREATE INDEX tract_2020_enviroatlas_centroids_4326_state_idx ON analysis.tract_2020_enviroatlas_centroids_4326 USING btree (substr(tract_geoid, 1, 2))"
+analysis,tract_2020_enviroatlas_centroids_4326,tract_2020_enviroatlas_centroids_4326_uidx,CREATE UNIQUE INDEX tract_2020_enviroatlas_centroids_4326_uidx ON analysis.tract_2020_enviroatlas_centroids_4326 USING btree (tract_geoid)
+analysis,tract_2020_nearest_pharmacy_by_year,tract_2020_nearest_pharmacy_by_year_addresskey_idx,CREATE INDEX tract_2020_nearest_pharmacy_by_year_addresskey_idx ON analysis.tract_2020_nearest_pharmacy_by_year USING btree (addresskey)
+analysis,tract_2020_nearest_pharmacy_by_year,tract_2020_nearest_pharmacy_by_year_ncpdpid_idx,CREATE INDEX tract_2020_nearest_pharmacy_by_year_ncpdpid_idx ON analysis.tract_2020_nearest_pharmacy_by_year USING btree (ncpdpid)
+analysis,tract_2020_nearest_pharmacy_by_year,tract_2020_nearest_pharmacy_by_year_uidx,"CREATE UNIQUE INDEX tract_2020_nearest_pharmacy_by_year_uidx ON analysis.tract_2020_nearest_pharmacy_by_year USING btree (tract_geoid, year)"
+analysis,tract_2020_nearest_pharmacy_by_year,tract_2020_nearest_pharmacy_by_year_year_idx,CREATE INDEX tract_2020_nearest_pharmacy_by_year_year_idx ON analysis.tract_2020_nearest_pharmacy_by_year USING btree (year)
+app,cap_affected_tracts,cap_affected_tracts_tract_year_idx,"CREATE INDEX cap_affected_tracts_tract_year_idx ON app.cap_affected_tracts USING btree (tract_geoid, year)"
+app,cap_affected_tracts,cap_affected_tracts_year_ncpdp_effect_idx,"CREATE INDEX cap_affected_tracts_year_ncpdp_effect_idx ON app.cap_affected_tracts USING btree (year, ncpdp_id, effect_type)"
+app,cap_affected_tracts,cap_affected_tracts_year_ncpdp_idx,"CREATE INDEX cap_affected_tracts_year_ncpdp_idx ON app.cap_affected_tracts USING btree (year, ncpdp_id)"
+app,cap_pharmacy_points,cap_pharmacy_points_geom_gix,CREATE INDEX cap_pharmacy_points_geom_gix ON app.cap_pharmacy_points USING gist (geom)
+app,cap_pharmacy_points,cap_pharmacy_points_uidx,"CREATE UNIQUE INDEX cap_pharmacy_points_uidx ON app.cap_pharmacy_points USING btree (year, ncpdp_id)"
+app,cap_pharmacy_points,cap_pharmacy_points_year_idx,CREATE INDEX cap_pharmacy_points_year_idx ON app.cap_pharmacy_points USING btree (year)
+app,tract20_geom,tract20_geom_geom_gix,CREATE INDEX tract20_geom_geom_gix ON app.tract20_geom USING gist (geom)
+app,tract20_geom,tract20_geom_uidx,CREATE UNIQUE INDEX tract20_geom_uidx ON app.tract20_geom USING btree (tract_geoid)
+app,tract20_psa_map_wide,tract20_psa_map_wide_geom_gix,CREATE INDEX tract20_psa_map_wide_geom_gix ON app.tract20_psa_map_wide USING gist (geom)
+app,tract20_psa_map_wide,tract20_psa_map_wide_uidx,CREATE UNIQUE INDEX tract20_psa_map_wide_uidx ON app.tract20_psa_map_wide USING btree (tract_geoid)
+app,tract20_psa_year,tract20_psa_year_pw_pharshort_idx,CREATE INDEX tract20_psa_year_pw_pharshort_idx ON app.tract20_psa_year USING btree (pw_pharshort)
+app,tract20_psa_year,tract20_psa_year_uidx,"CREATE UNIQUE INDEX tract20_psa_year_uidx ON app.tract20_psa_year USING btree (tract_geoid, year)"
+app,tract20_psa_year,tract20_psa_year_year_idx,CREATE INDEX tract20_psa_year_year_idx ON app.tract20_psa_year USING btree (year)
+public,spatial_ref_sys,spatial_ref_sys_pkey,CREATE UNIQUE INDEX spatial_ref_sys_pkey ON public.spatial_ref_sys USING btree (srid)
+raw,pharmacy_year,pharmacy_year_addresskey_idx,CREATE INDEX pharmacy_year_addresskey_idx ON raw.pharmacy_year USING btree (addresskey)
+raw,pharmacy_year,pharmacy_year_ncpdpid_idx,CREATE INDEX pharmacy_year_ncpdpid_idx ON raw.pharmacy_year USING btree (ncpdpid)
+raw,pharmacy_year,pharmacy_year_year_addresskey_idx,"CREATE INDEX pharmacy_year_year_addresskey_idx ON raw.pharmacy_year USING btree (year, addresskey)"
+raw,pharmacy_year,pharmacy_year_year_idx,CREATE INDEX pharmacy_year_year_idx ON raw.pharmacy_year USING btree (year)
+raw,pharmacy_year,pharmacy_year_year_ncpdpid_idx,"CREATE INDEX pharmacy_year_year_ncpdpid_idx ON raw.pharmacy_year USING btree (year, ncpdpid)"
+raw,tract22_cb_5m,tract22_cb_5m_pkey,CREATE UNIQUE INDEX tract22_cb_5m_pkey ON raw.tract22_cb_5m USING btree (geoid)
+raw,tract_2020_tl,tract_2020_tl_geoid_idx,CREATE INDEX tract_2020_tl_geoid_idx ON raw.tract_2020_tl USING btree (geoid)
+raw,tract_2020_tl,tract_2020_tl_geom_idx,CREATE INDEX tract_2020_tl_geom_idx ON raw.tract_2020_tl USING gist (geometry)
+raw,tract_20to22_ctdata,tract_20to22_ctdata_pkey,"CREATE UNIQUE INDEX tract_20to22_ctdata_pkey ON raw.tract_20to22_ctdata USING btree (tract_fips_2020, tract_fips_2022)"
+raw,tract_23_ruca,tract_23_ruca_pkey,CREATE UNIQUE INDEX tract_23_ruca_pkey ON raw.tract_23_ruca USING btree (tract_fips20)
+tiger,addr,addr_pkey,CREATE UNIQUE INDEX addr_pkey ON tiger.addr USING btree (gid)
+tiger,addr,idx_tiger_addr_tlid_statefp,"CREATE INDEX idx_tiger_addr_tlid_statefp ON tiger.addr USING btree (tlid, statefp)"
+tiger,addr,idx_tiger_addr_zip,CREATE INDEX idx_tiger_addr_zip ON tiger.addr USING btree (zip)
+tiger,addrfeat,addrfeat_pkey,CREATE UNIQUE INDEX addrfeat_pkey ON tiger.addrfeat USING btree (gid)
+tiger,addrfeat,idx_addrfeat_geom_gist,CREATE INDEX idx_addrfeat_geom_gist ON tiger.addrfeat USING gist (the_geom)
+tiger,addrfeat,idx_addrfeat_tlid,CREATE INDEX idx_addrfeat_tlid ON tiger.addrfeat USING btree (tlid)
+tiger,addrfeat,idx_addrfeat_zipl,CREATE INDEX idx_addrfeat_zipl ON tiger.addrfeat USING btree (zipl)
+tiger,addrfeat,idx_addrfeat_zipr,CREATE INDEX idx_addrfeat_zipr ON tiger.addrfeat USING btree (zipr)
+tiger,bg,bg_pkey,CREATE UNIQUE INDEX bg_pkey ON tiger.bg USING btree (bg_id)
+tiger,county,idx_tiger_county,CREATE INDEX idx_tiger_county ON tiger.county USING btree (countyfp)
+tiger,county,pk_tiger_county,CREATE UNIQUE INDEX pk_tiger_county ON tiger.county USING btree (cntyidfp)
+tiger,county,uidx_county_gid,CREATE UNIQUE INDEX uidx_county_gid ON tiger.county USING btree (gid)
+tiger,county_lookup,county_lookup_name_idx,CREATE INDEX county_lookup_name_idx ON tiger.county_lookup USING btree (soundex((name)::text))
+tiger,county_lookup,county_lookup_pkey,"CREATE UNIQUE INDEX county_lookup_pkey ON tiger.county_lookup USING btree (st_code, co_code)"
+tiger,county_lookup,county_lookup_state_idx,CREATE INDEX county_lookup_state_idx ON tiger.county_lookup USING btree (state)
+tiger,countysub_lookup,countysub_lookup_name_idx,CREATE INDEX countysub_lookup_name_idx ON tiger.countysub_lookup USING btree (soundex((name)::text))
+tiger,countysub_lookup,countysub_lookup_pkey,"CREATE UNIQUE INDEX countysub_lookup_pkey ON tiger.countysub_lookup USING btree (st_code, co_code, cs_code)"
+tiger,countysub_lookup,countysub_lookup_state_idx,CREATE INDEX countysub_lookup_state_idx ON tiger.countysub_lookup USING btree (state)
+tiger,cousub,cousub_pkey,CREATE UNIQUE INDEX cousub_pkey ON tiger.cousub USING btree (cosbidfp)
+tiger,cousub,tige_cousub_the_geom_gist,CREATE INDEX tige_cousub_the_geom_gist ON tiger.cousub USING gist (the_geom)
+tiger,cousub,uidx_cousub_gid,CREATE UNIQUE INDEX uidx_cousub_gid ON tiger.cousub USING btree (gid)
+tiger,direction_lookup,direction_lookup_abbrev_idx,CREATE INDEX direction_lookup_abbrev_idx ON tiger.direction_lookup USING btree (abbrev)
+tiger,direction_lookup,direction_lookup_pkey,CREATE UNIQUE INDEX direction_lookup_pkey ON tiger.direction_lookup USING btree (name)
+tiger,edges,edges_pkey,CREATE UNIQUE INDEX edges_pkey ON tiger.edges USING btree (gid)
+tiger,edges,idx_edges_tlid,CREATE INDEX idx_edges_tlid ON tiger.edges USING btree (tlid)
+tiger,edges,idx_tiger_edges_countyfp,CREATE INDEX idx_tiger_edges_countyfp ON tiger.edges USING btree (countyfp)
+tiger,edges,idx_tiger_edges_the_geom_gist,CREATE INDEX idx_tiger_edges_the_geom_gist ON tiger.edges USING gist (the_geom)
+tiger,faces,faces_pkey,CREATE UNIQUE INDEX faces_pkey ON tiger.faces USING btree (gid)
+tiger,faces,idx_tiger_faces_countyfp,CREATE INDEX idx_tiger_faces_countyfp ON tiger.faces USING btree (countyfp)
+tiger,faces,idx_tiger_faces_tfid,CREATE INDEX idx_tiger_faces_tfid ON tiger.faces USING btree (tfid)
+tiger,faces,tiger_faces_the_geom_gist,CREATE INDEX tiger_faces_the_geom_gist ON tiger.faces USING gist (the_geom)
+tiger,featnames,featnames_pkey,CREATE UNIQUE INDEX featnames_pkey ON tiger.featnames USING btree (gid)
+tiger,featnames,idx_tiger_featnames_lname,CREATE INDEX idx_tiger_featnames_lname ON tiger.featnames USING btree (lower((name)::text))
+tiger,featnames,idx_tiger_featnames_snd_name,CREATE INDEX idx_tiger_featnames_snd_name ON tiger.featnames USING btree (soundex((name)::text))
+tiger,featnames,idx_tiger_featnames_tlid_statefp,"CREATE INDEX idx_tiger_featnames_tlid_statefp ON tiger.featnames USING btree (tlid, statefp)"
+tiger,geocode_settings,geocode_settings_pkey,CREATE UNIQUE INDEX geocode_settings_pkey ON tiger.geocode_settings USING btree (name)
+tiger,geocode_settings_default,geocode_settings_default_pkey,CREATE UNIQUE INDEX geocode_settings_default_pkey ON tiger.geocode_settings_default USING btree (name)
+tiger,loader_lookuptables,loader_lookuptables_pkey,CREATE UNIQUE INDEX loader_lookuptables_pkey ON tiger.loader_lookuptables USING btree (lookup_name)
+tiger,loader_platform,loader_platform_pkey,CREATE UNIQUE INDEX loader_platform_pkey ON tiger.loader_platform USING btree (os)
+tiger,loader_variables,loader_variables_pkey,CREATE UNIQUE INDEX loader_variables_pkey ON tiger.loader_variables USING btree (tiger_year)
+tiger,pagc_gaz,pagc_gaz_pkey,CREATE UNIQUE INDEX pagc_gaz_pkey ON tiger.pagc_gaz USING btree (id)
+tiger,pagc_lex,pagc_lex_pkey,CREATE UNIQUE INDEX pagc_lex_pkey ON tiger.pagc_lex USING btree (id)
+tiger,pagc_rules,pagc_rules_pkey,CREATE UNIQUE INDEX pagc_rules_pkey ON tiger.pagc_rules USING btree (id)
+tiger,place,place_pkey,CREATE UNIQUE INDEX place_pkey ON tiger.place USING btree (plcidfp)
+tiger,place,tiger_place_the_geom_gist,CREATE INDEX tiger_place_the_geom_gist ON tiger.place USING gist (the_geom)
+tiger,place,uidx_tiger_place_gid,CREATE UNIQUE INDEX uidx_tiger_place_gid ON tiger.place USING btree (gid)
+tiger,place_lookup,place_lookup_name_idx,CREATE INDEX place_lookup_name_idx ON tiger.place_lookup USING btree (soundex((name)::text))
+tiger,place_lookup,place_lookup_pkey,"CREATE UNIQUE INDEX place_lookup_pkey ON tiger.place_lookup USING btree (st_code, pl_code)"
+tiger,place_lookup,place_lookup_state_idx,CREATE INDEX place_lookup_state_idx ON tiger.place_lookup USING btree (state)
+tiger,secondary_unit_lookup,secondary_unit_lookup_abbrev_idx,CREATE INDEX secondary_unit_lookup_abbrev_idx ON tiger.secondary_unit_lookup USING btree (abbrev)
+tiger,secondary_unit_lookup,secondary_unit_lookup_pkey,CREATE UNIQUE INDEX secondary_unit_lookup_pkey ON tiger.secondary_unit_lookup USING btree (name)
+tiger,state,idx_tiger_state_the_geom_gist,CREATE INDEX idx_tiger_state_the_geom_gist ON tiger.state USING gist (the_geom)
+tiger,state,pk_tiger_state,CREATE UNIQUE INDEX pk_tiger_state ON tiger.state USING btree (statefp)
+tiger,state,uidx_tiger_state_gid,CREATE UNIQUE INDEX uidx_tiger_state_gid ON tiger.state USING btree (gid)
+tiger,state,uidx_tiger_state_stusps,CREATE UNIQUE INDEX uidx_tiger_state_stusps ON tiger.state USING btree (stusps)
+tiger,state_lookup,state_lookup_abbrev_key,CREATE UNIQUE INDEX state_lookup_abbrev_key ON tiger.state_lookup USING btree (abbrev)
+tiger,state_lookup,state_lookup_name_key,CREATE UNIQUE INDEX state_lookup_name_key ON tiger.state_lookup USING btree (name)
+tiger,state_lookup,state_lookup_pkey,CREATE UNIQUE INDEX state_lookup_pkey ON tiger.state_lookup USING btree (st_code)
+tiger,state_lookup,state_lookup_statefp_key,CREATE UNIQUE INDEX state_lookup_statefp_key ON tiger.state_lookup USING btree (statefp)
+tiger,street_type_lookup,street_type_lookup_abbrev_idx,CREATE INDEX street_type_lookup_abbrev_idx ON tiger.street_type_lookup USING btree (abbrev)
+tiger,street_type_lookup,street_type_lookup_pkey,CREATE UNIQUE INDEX street_type_lookup_pkey ON tiger.street_type_lookup USING btree (name)
+tiger,tabblock,tabblock_pkey,CREATE UNIQUE INDEX tabblock_pkey ON tiger.tabblock USING btree (tabblock_id)
+tiger,tabblock20,pk_tabblock20,CREATE UNIQUE INDEX pk_tabblock20 ON tiger.tabblock20 USING btree (geoid)
+tiger,tract,tract_pkey,CREATE UNIQUE INDEX tract_pkey ON tiger.tract USING btree (tract_id)
+tiger,zcta5,pk_tiger_zcta5_zcta5ce,"CREATE UNIQUE INDEX pk_tiger_zcta5_zcta5ce ON tiger.zcta5 USING btree (zcta5ce, statefp)"
+tiger,zip_lookup,zip_lookup_pkey,CREATE UNIQUE INDEX zip_lookup_pkey ON tiger.zip_lookup USING btree (zip)
+tiger,zip_lookup_base,zip_lookup_base_pkey,CREATE UNIQUE INDEX zip_lookup_base_pkey ON tiger.zip_lookup_base USING btree (zip)
+tiger,zip_state,zip_state_pkey,"CREATE UNIQUE INDEX zip_state_pkey ON tiger.zip_state USING btree (zip, stusps)"
+tiger,zip_state_loc,zip_state_loc_pkey,"CREATE UNIQUE INDEX zip_state_loc_pkey ON tiger.zip_state_loc USING btree (zip, stusps, place)"
+topology,layer,layer_pkey,"CREATE UNIQUE INDEX layer_pkey ON topology.layer USING btree (topology_id, layer_id)"
+topology,layer,layer_schema_name_table_name_feature_column_key,"CREATE UNIQUE INDEX layer_schema_name_table_name_feature_column_key ON topology.layer USING btree (schema_name, table_name, feature_column)"
+topology,topology,topology_name_key,CREATE UNIQUE INDEX topology_name_key ON topology.topology USING btree (name)
+topology,topology,topology_pkey,CREATE UNIQUE INDEX topology_pkey ON topology.topology USING btree (id)

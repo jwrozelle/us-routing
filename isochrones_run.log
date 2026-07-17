@@ -1,0 +1,44 @@
+Data: (c) OpenStreetMap contributors, ODbL 1.0 - http://www.openstreetmap.org/copyright
+Routing: OSRM - http://project-osrm.org/
+Linking to GEOS 3.14.1, GDAL 3.12.2, PROJ 9.7.1; sf_use_s2() is TRUE
+Spherical geometry (s2) switched off
+Checking OSRM server.
+OSRM server is reachable.
+Loading tract centroids.
+          used (Mb) gc trigger  (Mb) max used  (Mb)
+Ncells  805894 43.1    2771410 148.1  2771410 148.1
+Vcells 1843805 14.1    8388608  64.0  6353062  48.5
+Number of tract centroids: 84414
+Number of batches: 338
+Batch size: 250
+Workers: 16
+Isochrone points: 2000
+Starting batch processing.
+There were 50 or more warnings (use warnings() to see the first 50)
+Finished batch processing.
+Failures found: 10
+Excluded failed GEOIDs: 02185000200, 02016000100, 02290000400, 02290000100, 02290000300, 02188000100, 02188000200, 02198000300, 15003981200, 28047000900
+cannot create a crs from an object of class list 
+                                              10 
+Proceeding to final export with 84404 tracts.
+Saving 5-minute file.
+Saved 5-minute file | rows: 84404 | unique GEOIDs: 84404 | empty geometries: 59697
+Saving 10-minute file.
+Saved 10-minute file | rows: 84404 | unique GEOIDs: 84404 | empty geometries: 1347
+Saving 15-minute file.
+Saved 15-minute file | rows: 84404 | unique GEOIDs: 84404 | empty geometries: 123
+Saving 20-minute file.
+Saved 20-minute file | rows: 84404 | unique GEOIDs: 84404 | empty geometries: 22
+Saving 25-minute file.
+Saved 25-minute file | rows: 84404 | unique GEOIDs: 84404 | empty geometries: 9
+Saving 30-minute file.
+Saved 30-minute file | rows: 84404 | unique GEOIDs: 84404 | empty geometries: 2
+Saving 60-minute file.
+Saved 60-minute file | rows: 84404 | unique GEOIDs: 84404 | empty geometries: 0
+Validating final files.
+Final validation passed.
+Deleting intermediate batch RDS files.
+Deleted intermediate batch RDS files: 338
+Script finished.
+Final tract count per file: 84404
+Excluded failed tracts: 10
