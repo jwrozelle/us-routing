@@ -15,17 +15,9 @@ geo_directory <- file.path(scratch_dir, "Data", "Geo", "USA")
 network_dir <- file.path(geo_directory, "network_distances")
 
 ### Set up database connection ####
-con <- DBI::dbConnect(
-  RPostgres::Postgres(),
-  host = "localhost",
-  port = 5433,
-  dbname = "pharmacy",
-  user = Sys.getenv("POSTGRES_USER"),
-  password = keyring::key_get(
-    service = "pharmacy_postgis",
-    username = Sys.getenv("POSTGRES_USER")
-  )
-)
+source("R/functions/db_functions.R")
+tunnel_pid <- start_ssh_tunnel()
+con <- set_maindb_conn()
 
 ### Load Data ####
 # Distance to nearest pharmacy
@@ -42,6 +34,16 @@ clean_names.vec <- ifelse(clean_names.vec %in% "geoid", "tract_geoid", clean_nam
 data.table::setnames(nearest20_foot.df, old = original_names.vec, new = clean_names.vec)
 
 # submit to database ####
+# Ensure identifier columns are written as text
+nearest20_foot.df$tract_geoid <- as.character(
+  nearest20_foot.df$tract_geoid
+)
+
+nearest20_foot.df$addresskey <- as.character(
+  nearest20_foot.df$addresskey
+)
+
+# Submit to database ####
 DBI::dbWithTransaction(
   con, {
 
@@ -61,10 +63,10 @@ DBI::dbWithTransaction(
       ),
       value = nearest20_foot.df,
       row.names = FALSE,
-      overwrite = TRUE
+      overwrite = FALSE
     )
 
-    # One row per tract-year-pharmacy location
+    # One row per tract-pharmacy location
     DBI::dbExecute(
       con,
       "
@@ -77,20 +79,28 @@ DBI::dbWithTransaction(
       "
     )
 
-    # # Require every tract GEOID to exist in the tract reference table
-    # DBI::dbExecute(
-    #   con,
-    #   "
-    #   ALTER TABLE admin.tract_eac_pharm20_osrm_foot
-    #   ADD CONSTRAINT tract_eac_pharm20_osrm_foot_tract_fk
-    #   FOREIGN KEY (tract_geoid)
-    #   REFERENCES raw.tract_2020_tl (geoid)
-    #   ON UPDATE CASCADE
-    #   ON DELETE RESTRICT;
-    #   "
-    # )
+    # Require each tract GEOID to exist in the canonical 2020 tract table
+    DBI::dbExecute(
+      con,
+      "
+      ALTER TABLE admin.tract_eac_pharm20_osrm_foot
+      ADD CONSTRAINT tract_eac_pharm20_osrm_foot_tract_fk
+      FOREIGN KEY (tract_geoid)
+      REFERENCES ref.tract_geoid20 (tract_geoid20)
+      ON UPDATE RESTRICT
+      ON DELETE RESTRICT;
+      "
+    )
+
+    DBI::dbExecute(
+      con,
+      "
+      ANALYZE admin.tract_eac_pharm20_osrm_foot;
+      "
+    )
 
   }
 )
 
-
+DBI::dbDisconnect(con)
+close_ssh_tunnel(tunnel_pid)

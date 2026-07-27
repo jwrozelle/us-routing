@@ -15,17 +15,9 @@ geo_directory <- file.path(scratch_dir, "Data", "Geo", "USA")
 network_dir <- file.path(geo_directory, "network_distances")
 
 ### Set up database connection ####
-con <- DBI::dbConnect(
-  RPostgres::Postgres(),
-  host = "localhost",
-  port = 5433,
-  dbname = "pharmacy",
-  user = Sys.getenv("POSTGRES_USER"),
-  password = keyring::key_get(
-    service = "pharmacy_postgis",
-    username = Sys.getenv("POSTGRES_USER")
-  )
-)
+source("R/functions/db_functions.R")
+tunnel_pid <- start_ssh_tunnel()
+con <- set_maindb_conn()
 
 ### Load Data ####
 # Distance to nearest pharmacy
@@ -47,28 +39,60 @@ DBI::dbWithTransaction(
 
     DBI::dbExecute(
       con,
-      "DROP TABLE IF EXISTS admin.tract_eac_pharm20_osrm_drive CASCADE;"
+      "
+      DROP TABLE IF EXISTS
+        admin.tract_eac_pharm20_osrm_drive;
+      "
     )
 
     DBI::dbWriteTable(
       con,
-      name = DBI::Id(schema = "admin", table = "tract_eac_pharm20_osrm_drive"),
+      name = DBI::Id(
+        schema = "admin",
+        table = "tract_eac_pharm20_osrm_drive"
+      ),
       value = nearest20_drive.df,
       row.names = FALSE,
-      overwrite = TRUE
+      overwrite = FALSE
     )
 
-    # set composite primary key to geoid + year
+    # One row per tract-pharmacy location
     DBI::dbExecute(
       con,
       "
       ALTER TABLE admin.tract_eac_pharm20_osrm_drive
       ADD CONSTRAINT tract_eac_pharm20_osrm_drive_pkey
-      PRIMARY KEY (tract_geoid, addresskey)
+      PRIMARY KEY (
+        tract_geoid,
+        addresskey
+      );
+      "
+    )
+
+    # Require each tract GEOID to exist in the canonical 2020 tract table
+    DBI::dbExecute(
+      con,
+      "
+      ALTER TABLE admin.tract_eac_pharm20_osrm_drive
+      ADD CONSTRAINT tract_eac_pharm20_osrm_drive_tract_fk
+      FOREIGN KEY (tract_geoid)
+      REFERENCES ref.tract_geoid20 (tract_geoid20)
+      ON UPDATE RESTRICT
+      ON DELETE RESTRICT;
+      "
+    )
+
+    DBI::dbExecute(
+      con,
+      "
+      ANALYZE admin.tract_eac_pharm20_osrm_drive;
       "
     )
 
   }
 )
 
+
+DBI::dbDisconnect(con)
+close_ssh_tunnel(tunnel_pid)
 
