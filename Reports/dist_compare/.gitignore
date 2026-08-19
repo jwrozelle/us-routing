@@ -1,0 +1,5 @@
+# rendering by-products
+.vdoc*
+*.png
+*.rds
+*.html

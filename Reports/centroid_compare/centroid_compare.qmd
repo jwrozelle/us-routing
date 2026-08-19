@@ -1,0 +1,63 @@
+---
+title: Centroid comparison
+format:
+  html:
+    toc: true
+    toc-location: left
+    toc-depth: 3
+    toc-title: "Contents"
+    embed-resources: true
+---
+
+
+```{r}
+#| label: setup_environment
+#| echo: F
+#| messages: false
+#| warning: false
+#| include: false
+
+library(data.table)
+library(sf)
+library(DBI)
+library(osrm)
+
+# Get data ####
+repoDir <- Sys.getenv("REPO_DIRECTORY")
+readRenviron(file.path(repoDir, ".Renviron"))
+
+source(file.path(repoDir, "R", "functions", "db_functions.R"))
+tunnel_pid <- start_ssh_tunnel()
+con <- set_maindb_conn()
+
+cbg_2020_popCentroid.sf <- readRDS(file = file.path(Sys.getenv("SCRATCH_DIR"), "Data", "repoData", "medicareDStructuralRacism", "cbg", "cbg_2020_popCentroid_sf_final.rds"))
+
+pharmacy_2024.sf <- sf::st_read(
+  con,
+  query = "
+    SELECT DISTINCT
+      l.*
+    FROM admin.pharmacy_locations AS l
+    INNER JOIN raw.pharmacy_year AS y
+      ON l.addresskey = y.addresskey
+    WHERE y.year = 2024;
+  ",
+  quiet = TRUE
+)
+
+names(pharmacy_2024.sf)
+nrow(pharmacy_2024.sf)
+
+close_ssh_tunnel(tunnel_pid)
+DBI::dbDisconnect(con)
+
+# Set up OSRM ####
+
+
+
+```
+
+
+
+
+
