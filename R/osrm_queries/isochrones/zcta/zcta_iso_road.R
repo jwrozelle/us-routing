@@ -1,4 +1,4 @@
-# make_tract_isochrones.R
+# make_zcta_isochrones.R
 
 library(osrm)
 library(sf)
@@ -26,14 +26,14 @@ if (scratch_dir == "") {
 centroid_file <- file.path(
   scratch_dir,
   "Data", "Geo", "USA",
-  "tract_2020_enviroatlas_centroids",
-  "tract_2020_centroids_enviroatlas.rds"
+  "zcta_2020_enviroatlas_centroids",
+  "zcta_2020_centroids_enviroatlas.rds"
 )
 
 iso_dir <- file.path(
   scratch_dir,
   "Data", "Geo", "USA",
-  "tract_2020_osrm_isochrones_driving_outer"
+  "zcta_2020_osrm_isochrones_driving_outer"
 )
 
 dir.create(iso_dir, recursive = TRUE, showWarnings = FALSE)
@@ -59,12 +59,12 @@ if (clean_start) {
     iso_dir,
     pattern = paste(
       c(
-        "^tract_isochrones_outer_batch_.*\\.rds$",
-        "^tract_isochrones_outer_batch_.*\\.log$",
-        "^tract_isochrones_driving_outer_.*min\\.rds$",
-        "^tract_isochrones_failures.*\\.(csv|rds)$",
-        "^tract_isochrones_excluded_geoids.*\\.(csv|rds)$",
-        "^tract_isochrones_main\\.log$"
+        "^zcta_isochrones_outer_batch_.*\\.rds$",
+        "^zcta_isochrones_outer_batch_.*\\.log$",
+        "^zcta_isochrones_driving_outer_.*min\\.rds$",
+        "^zcta_isochrones_failures.*\\.(csv|rds)$",
+        "^zcta_isochrones_excluded_geoids.*\\.(csv|rds)$",
+        "^zcta_isochrones_main\\.log$"
       ),
       collapse = "|"
     ),
@@ -78,7 +78,7 @@ if (clean_start) {
 # Logging
 # -----------------------------
 
-main_log <- file.path(iso_dir, "tract_isochrones_main.log")
+main_log <- file.path(iso_dir, "zcta_isochrones_main.log")
 
 main_msg <- function(...) {
   txt <- paste0(..., collapse = "")
@@ -135,40 +135,49 @@ main_msg("OSRM server is reachable.")
 # Load centroids
 # -----------------------------
 
-main_msg("Loading tract centroids.")
+main_msg("Loading ZCTA centroids.")
 
-tract_centroids.sf <- readRDS(centroid_file)
+zcta_centroids.sf <- readRDS(centroid_file)
 
-if (!inherits(tract_centroids.sf, "sf")) {
+if (!inherits(zcta_centroids.sf, "sf")) {
   stop("Centroid file did not load as an sf object.")
 }
 
-if (!"GEOID" %in% names(tract_centroids.sf)) {
-  stop("Expected GEOID column not found.")
+required_centroid_columns <- c("zcta_geoid20", "batch_statefp")
+
+if (!all(required_centroid_columns %in% names(zcta_centroids.sf))) {
+  stop(
+    "Centroid file is missing required columns: ",
+    paste(setdiff(required_centroid_columns, names(zcta_centroids.sf)), collapse = ", ")
+  )
 }
 
-tract_centroids.sf <- st_transform(tract_centroids.sf[, "GEOID"], 4326)
+zcta_centroids.sf <- st_transform(
+  zcta_centroids.sf[, required_centroid_columns],
+  4326
+)
 
-coords <- st_coordinates(tract_centroids.sf)
+coords <- st_coordinates(zcta_centroids.sf)
 
-tract_centroids.dt <- data.frame(
-  GEOID = as.character(tract_centroids.sf$GEOID),
+zcta_centroids.dt <- data.frame(
+  zcta_geoid20 = as.character(zcta_centroids.sf$zcta_geoid20),
+  batch_statefp = as.character(zcta_centroids.sf$batch_statefp),
   lon = coords[, 1],
   lat = coords[, 2],
   stringsAsFactors = FALSE
 )
 
-rm(tract_centroids.sf, coords)
+rm(zcta_centroids.sf, coords)
 gc()
 
-if (anyDuplicated(tract_centroids.dt$GEOID) > 0) {
-  stop("Duplicate GEOIDs found in tract centroids.")
+if (anyDuplicated(zcta_centroids.dt$zcta_geoid20) > 0) {
+  stop("Duplicate zcta_geoid20s found in ZCTA centroids.")
 }
 
-expected_geoids <- tract_centroids.dt$GEOID
-n_total <- nrow(tract_centroids.dt)
+expected_geoids <- zcta_centroids.dt$zcta_geoid20
+n_total <- nrow(zcta_centroids.dt)
 
-main_msg("Number of tract centroids: ", n_total)
+main_msg("Number of ZCTA centroids: ", n_total)
 
 # -----------------------------
 # Geometry helpers
@@ -178,12 +187,10 @@ empty_multipolygon <- function() {
   st_sfc(st_multipolygon(), crs = 4326)
 }
 
-repair_union_geom <- function(x, tract_id) {
+repair_union_geom <- function(x, state_fips) {
   if (is.null(x) || nrow(x) == 0) {
     return(empty_multipolygon())
   }
-
-  state_fips <- substr(tract_id, 1, 2)
 
   repair_crs <- if (state_fips == "02") {
     3338  # Alaska Albers
@@ -236,13 +243,14 @@ repair_union_geom <- function(x, tract_id) {
 # -----------------------------
 
 make_isochrone <- function(i) {
-  tract_id <- tract_centroids.dt$GEOID[i]
+  zcta_id <- zcta_centroids.dt$zcta_geoid20[i]
+  state_fips <- zcta_centroids.dt$batch_statefp[i]
 
   loc.sf <- st_as_sf(
     data.frame(
-      GEOID = tract_id,
-      lon = tract_centroids.dt$lon[i],
-      lat = tract_centroids.dt$lat[i],
+      zcta_geoid20 = zcta_id,
+      lon = zcta_centroids.dt$lon[i],
+      lat = zcta_centroids.dt$lat[i],
       stringsAsFactors = FALSE
     ),
     coords = c("lon", "lat"),
@@ -270,18 +278,18 @@ make_isochrone <- function(i) {
     x <- iso_bands[!is.na(isomax_num) & isomax_num <= t, ]
 
     st_sf(
-      GEOID = tract_id,
+      zcta_geoid20 = zcta_id,
       minutes = t,
-      geometry = repair_union_geom(x, tract_id)
+      geometry = repair_union_geom(x, state_fips)
     )
   })
 
   out <- do.call(rbind, out)
-  out <- out[, c("GEOID", "minutes", "geometry")]
-  out$GEOID <- as.character(out$GEOID)
+  out <- out[, c("zcta_geoid20", "minutes", "geometry")]
+  out$zcta_geoid20 <- as.character(out$zcta_geoid20)
 
   if (nrow(out) != length(iso_minutes)) {
-    stop("Unexpected row count for GEOID ", tract_id)
+    stop("Unexpected row count for zcta_geoid20 ", zcta_id)
   }
 
   out
@@ -318,36 +326,36 @@ make_isochrone_retry <- function(i) {
 run_batch <- function(batch_id, idx) {
   out_file <- file.path(
     iso_dir,
-    sprintf("tract_isochrones_outer_batch_%05d.rds", batch_id)
+    sprintf("zcta_isochrones_outer_batch_%05d.rds", batch_id)
   )
 
   log_file <- file.path(
     iso_dir,
-    sprintf("tract_isochrones_outer_batch_%05d.log", batch_id)
+    sprintf("zcta_isochrones_outer_batch_%05d.log", batch_id)
   )
 
-  batch_msg(log_file, "Starting batch ", batch_id, " with ", length(idx), " tracts")
+  batch_msg(log_file, "Starting batch ", batch_id, " with ", length(idx), " ZCTAs")
 
   failures <- data.frame(
-    GEOID = character(),
+    zcta_geoid20 = character(),
     error = character(),
     stringsAsFactors = FALSE
   )
 
   iso_list <- lapply(seq_along(idx), function(j) {
     i <- idx[j]
-    g <- tract_centroids.dt$GEOID[i]
+    g <- zcta_centroids.dt$zcta_geoid20[i]
 
     if (j == 1 || j %% 10 == 0 || j == length(idx)) {
       batch_msg(
         log_file,
         "Batch ",
         batch_id,
-        ": tract ",
+        ": ZCTA ",
         j,
         " of ",
         length(idx),
-        " | GEOID ",
+        " | zcta_geoid20 ",
         g
       )
     }
@@ -358,13 +366,13 @@ run_batch <- function(batch_id, idx) {
         failures <<- rbind(
           failures,
           data.frame(
-            GEOID = as.character(g),
+            zcta_geoid20 = as.character(g),
             error = conditionMessage(e),
             stringsAsFactors = FALSE
           )
         )
 
-        batch_msg(log_file, "Failed GEOID ", g, ": ", conditionMessage(e))
+        batch_msg(log_file, "Failed zcta_geoid20 ", g, ": ", conditionMessage(e))
         NULL
       }
     )
@@ -374,17 +382,17 @@ run_batch <- function(batch_id, idx) {
 
   if (length(iso_list) > 0) {
     iso_batch <- do.call(rbind, iso_list)
-    iso_batch <- iso_batch[, c("GEOID", "minutes", "geometry")]
-    iso_batch$GEOID <- as.character(iso_batch$GEOID)
+    iso_batch <- iso_batch[, c("zcta_geoid20", "minutes", "geometry")]
+    iso_batch$zcta_geoid20 <- as.character(iso_batch$zcta_geoid20)
   } else {
     iso_batch <- st_sf(
-      GEOID = character(),
+      zcta_geoid20 = character(),
       minutes = numeric(),
       geometry = st_sfc(crs = 4326)
     )
   }
 
-  failures$GEOID <- as.character(failures$GEOID)
+  failures$zcta_geoid20 <- as.character(failures$zcta_geoid20)
 
   saveRDS(
     list(
@@ -399,7 +407,7 @@ run_batch <- function(batch_id, idx) {
       failures,
       file.path(
         iso_dir,
-        sprintf("tract_isochrones_failures_batch_%05d.csv", batch_id)
+        sprintf("zcta_isochrones_failures_batch_%05d.csv", batch_id)
       ),
       row.names = FALSE,
       quote = TRUE
@@ -461,34 +469,34 @@ failures_list <- Filter(function(x) !is.null(x) && nrow(x) > 0, failures_list)
 
 if (length(failures_list) > 0) {
   failures_all <- do.call(rbind, failures_list)
-  failures_all$GEOID <- as.character(failures_all$GEOID)
+  failures_all$zcta_geoid20 <- as.character(failures_all$zcta_geoid20)
 } else {
   failures_all <- data.frame(
-    GEOID = character(),
+    zcta_geoid20 = character(),
     error = character(),
     stringsAsFactors = FALSE
   )
 }
 
-failed_geoids <- unique(as.character(failures_all$GEOID))
+failed_geoids <- unique(as.character(failures_all$zcta_geoid20))
 expected_geoids_keep <- setdiff(expected_geoids, failed_geoids)
 n_keep <- length(expected_geoids_keep)
 
 saveRDS(
   failures_all,
-  file.path(iso_dir, "tract_isochrones_failures_all.rds")
+  file.path(iso_dir, "zcta_isochrones_failures_all.rds")
 )
 
 write.csv(
   failures_all,
-  file.path(iso_dir, "tract_isochrones_failures_all.csv"),
+  file.path(iso_dir, "zcta_isochrones_failures_all.csv"),
   row.names = FALSE,
   quote = TRUE
 )
 
 write.csv(
-  data.frame(GEOID = failed_geoids, stringsAsFactors = FALSE),
-  file.path(iso_dir, "tract_isochrones_excluded_geoids.csv"),
+  data.frame(zcta_geoid20 = failed_geoids, stringsAsFactors = FALSE),
+  file.path(iso_dir, "zcta_isochrones_excluded_geoids.csv"),
   row.names = FALSE,
   quote = TRUE
 )
@@ -496,7 +504,7 @@ write.csv(
 main_msg("Failures found: ", length(failed_geoids))
 
 if (length(failed_geoids) > 0) {
-  main_msg("Excluded failed GEOIDs: ", paste(failed_geoids, collapse = ", "))
+  main_msg("Excluded failed zcta_geoid20s: ", paste(failed_geoids, collapse = ", "))
   print(sort(table(failures_all$error), decreasing = TRUE))
 }
 
@@ -504,13 +512,13 @@ if (length(failed_geoids) > max_failures_allowed) {
   stop(
     "Stopping before final export because ",
     length(failed_geoids),
-    " tracts failed, which exceeds max_failures_allowed = ",
+    " ZCTAs failed, which exceeds max_failures_allowed = ",
     max_failures_allowed,
     "."
   )
 }
 
-main_msg("Proceeding to final export with ", n_keep, " tracts.")
+main_msg("Proceeding to final export with ", n_keep, " ZCTAs.")
 
 # -----------------------------
 # Save final threshold files
@@ -526,14 +534,14 @@ for (m in iso_minutes) {
       return(NULL)
     }
 
-    x$GEOID <- as.character(x$GEOID)
-    x <- x[x$minutes == m & x$GEOID %in% expected_geoids_keep, ]
+    x$zcta_geoid20 <- as.character(x$zcta_geoid20)
+    x <- x[x$minutes == m & x$zcta_geoid20 %in% expected_geoids_keep, ]
 
     if (nrow(x) == 0) {
       return(NULL)
     }
 
-    x[, c("GEOID", "minutes", "geometry")]
+    x[, c("zcta_geoid20", "minutes", "geometry")]
   })
 
   minute_list <- Filter(Negate(is.null), minute_list)
@@ -543,39 +551,39 @@ for (m in iso_minutes) {
   }
 
   minute_sf <- do.call(rbind, minute_list)
-  minute_sf <- minute_sf[, c("GEOID", "minutes", "geometry")]
-  minute_sf$GEOID <- as.character(minute_sf$GEOID)
+  minute_sf <- minute_sf[, c("zcta_geoid20", "minutes", "geometry")]
+  minute_sf$zcta_geoid20 <- as.character(minute_sf$zcta_geoid20)
 
-  if (anyDuplicated(minute_sf$GEOID) > 0) {
-    duplicated_ids <- unique(minute_sf$GEOID[duplicated(minute_sf$GEOID)])
+  if (anyDuplicated(minute_sf$zcta_geoid20) > 0) {
+    duplicated_ids <- unique(minute_sf$zcta_geoid20[duplicated(minute_sf$zcta_geoid20)])
 
     stop(
-      "Duplicate GEOIDs found in ",
+      "Duplicate zcta_geoid20s found in ",
       m,
       "-minute file. First few: ",
       paste(head(duplicated_ids, 20), collapse = ", ")
     )
   }
 
-  missing_ids <- setdiff(expected_geoids_keep, minute_sf$GEOID)
+  missing_ids <- setdiff(expected_geoids_keep, minute_sf$zcta_geoid20)
 
   if (length(missing_ids) > 0) {
     stop(
       m,
       "-minute file is missing ",
       length(missing_ids),
-      " GEOIDs. First few: ",
+      " zcta_geoid20s. First few: ",
       paste(head(missing_ids, 20), collapse = ", ")
     )
   }
 
-  minute_sf <- minute_sf[match(expected_geoids_keep, minute_sf$GEOID), ]
+  minute_sf <- minute_sf[match(expected_geoids_keep, minute_sf$zcta_geoid20), ]
 
   saveRDS(
     minute_sf,
     file.path(
       iso_dir,
-      sprintf("tract_isochrones_driving_outer_%smin.rds", m)
+      sprintf("zcta_isochrones_driving_outer_%smin.rds", m)
     )
   )
 
@@ -584,8 +592,8 @@ for (m in iso_minutes) {
     m,
     "-minute file | rows: ",
     nrow(minute_sf),
-    " | unique GEOIDs: ",
-    length(unique(minute_sf$GEOID)),
+    " | unique zcta_geoid20s: ",
+    length(unique(minute_sf$zcta_geoid20)),
     " | empty geometries: ",
     sum(st_is_empty(minute_sf))
   )
@@ -603,16 +611,16 @@ main_msg("Validating final files.")
 for (m in iso_minutes) {
   f <- file.path(
     iso_dir,
-    sprintf("tract_isochrones_driving_outer_%smin.rds", m)
+    sprintf("zcta_isochrones_driving_outer_%smin.rds", m)
   )
 
   x <- readRDS(f)
-  x$GEOID <- as.character(x$GEOID)
+  x$zcta_geoid20 <- as.character(x$zcta_geoid20)
 
   if (
     nrow(x) != n_keep ||
-    length(unique(x$GEOID)) != n_keep ||
-    !setequal(x$GEOID, expected_geoids_keep)
+    length(unique(x$zcta_geoid20)) != n_keep ||
+    !setequal(x$zcta_geoid20, expected_geoids_keep)
   ) {
     stop("Final validation failed for ", m, "-minute file.")
   }
@@ -636,5 +644,5 @@ if (delete_batch_rds_after_success) {
 }
 
 main_msg("Script finished.")
-main_msg("Final tract count per file: ", n_keep)
-main_msg("Excluded failed tracts: ", length(failed_geoids))
+main_msg("Final ZCTA count per file: ", n_keep)
+main_msg("Excluded failed ZCTAs: ", length(failed_geoids))
