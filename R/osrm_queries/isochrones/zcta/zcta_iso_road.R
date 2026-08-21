@@ -43,7 +43,7 @@ iso_minutes <- iso_breaks[iso_breaks > 0]
 
 n_iso <- 2000
 batch_size <- 250
-n_workers <- 16
+n_workers <- 24
 max_tries <- 2
 max_failures_allowed <- 25
 
@@ -64,6 +64,7 @@ if (clean_start) {
         "^zcta_isochrones_driving_outer_.*min\\.rds$",
         "^zcta_isochrones_failures.*\\.(csv|rds)$",
         "^zcta_isochrones_excluded_geoids.*\\.(csv|rds)$",
+        "^zcta_isochrones_off_network_geoids.*\\.(csv|rds)$",
         "^zcta_isochrones_main\\.log$"
       ),
       collapse = "|"
@@ -187,6 +188,19 @@ empty_multipolygon <- function() {
   st_sfc(st_multipolygon(), crs = 4326)
 }
 
+empty_isochrone <- function(zcta_id) {
+
+  out <- st_sf(
+    zcta_geoid20 = rep(as.character(zcta_id), length(iso_minutes)),
+    minutes = iso_minutes,
+    geometry = rep(empty_multipolygon(), length(iso_minutes))
+  )
+
+  attr(out, "off_network") <- TRUE
+
+  out
+}
+
 repair_union_geom <- function(x, state_fips) {
   if (is.null(x) || nrow(x) == 0) {
     return(empty_multipolygon())
@@ -246,26 +260,20 @@ make_isochrone <- function(i) {
   zcta_id <- zcta_centroids.dt$zcta_geoid20[i]
   state_fips <- zcta_centroids.dt$batch_statefp[i]
 
-  loc.sf <- st_as_sf(
-    data.frame(
-      zcta_geoid20 = zcta_id,
-      lon = zcta_centroids.dt$lon[i],
-      lat = zcta_centroids.dt$lat[i],
-      stringsAsFactors = FALSE
-    ),
-    coords = c("lon", "lat"),
-    crs = 4326
+  loc <- c(
+    zcta_centroids.dt$lon[i],
+    zcta_centroids.dt$lat[i]
   )
 
   iso_bands <- osrmIsochrone(
-    loc = loc.sf,
+    loc = loc,
     breaks = iso_breaks,
     n = n_iso,
     smooth = FALSE
   )
 
   if (is.null(iso_bands) || nrow(iso_bands) == 0) {
-    stop("osrmIsochrone returned no rows.")
+    return(empty_isochrone(zcta_id))
   }
 
   if (!"isomax" %in% names(iso_bands)) {
@@ -291,6 +299,8 @@ make_isochrone <- function(i) {
   if (nrow(out) != length(iso_minutes)) {
     stop("Unexpected row count for zcta_geoid20 ", zcta_id)
   }
+
+  attr(out, "off_network") <- FALSE
 
   out
 }
@@ -342,6 +352,8 @@ run_batch <- function(batch_id, idx) {
     stringsAsFactors = FALSE
   )
 
+  off_network_geoids <- character()
+
   iso_list <- lapply(seq_along(idx), function(j) {
     i <- idx[j]
     g <- zcta_centroids.dt$zcta_geoid20[i]
@@ -361,7 +373,25 @@ run_batch <- function(batch_id, idx) {
     }
 
     tryCatch(
-      make_isochrone_retry(i),
+      {
+        x <- make_isochrone_retry(i)
+
+        if (isTRUE(attr(x, "off_network"))) {
+          off_network_geoids <<- c(
+            off_network_geoids,
+            as.character(g)
+          )
+
+          batch_msg(
+            log_file,
+            "Off-network zcta_geoid20 ",
+            g,
+            " | retained with empty geometries"
+          )
+        }
+
+        x
+      },
       error = function(e) {
         failures <<- rbind(
           failures,
@@ -397,7 +427,8 @@ run_batch <- function(batch_id, idx) {
   saveRDS(
     list(
       result = iso_batch,
-      failures = failures
+      failures = failures,
+      off_network_geoids = unique(off_network_geoids)
     ),
     out_file
   )
@@ -420,6 +451,8 @@ run_batch <- function(batch_id, idx) {
     batch_id,
     " | successes: ",
     length(iso_list),
+    " | off-network: ",
+    length(unique(off_network_geoids)),
     " | failures: ",
     nrow(failures)
   )
@@ -463,6 +496,44 @@ main_msg("Finished batch processing.")
 # -----------------------------
 
 batch_objs <- lapply(batch_files, readRDS)
+
+off_network_geoids <- unique(
+  unlist(
+    lapply(
+      batch_objs,
+      function(x) x$off_network_geoids
+    ),
+    use.names = FALSE
+  )
+)
+
+off_network_geoids <- as.character(off_network_geoids)
+
+saveRDS(
+  off_network_geoids,
+  file.path(
+    iso_dir,
+    "zcta_isochrones_off_network_geoids.rds"
+  )
+)
+
+write.csv(
+  data.frame(
+    zcta_geoid20 = off_network_geoids,
+    stringsAsFactors = FALSE
+  ),
+  file.path(
+    iso_dir,
+    "zcta_isochrones_off_network_geoids.csv"
+  ),
+  row.names = FALSE,
+  quote = TRUE
+)
+
+main_msg(
+  "Off-network ZCTAs retained with empty geometries: ",
+  length(off_network_geoids)
+)
 
 failures_list <- lapply(batch_objs, function(x) x$failures)
 failures_list <- Filter(function(x) !is.null(x) && nrow(x) > 0, failures_list)
@@ -616,6 +687,21 @@ for (m in iso_minutes) {
 
   x <- readRDS(f)
   x$zcta_geoid20 <- as.character(x$zcta_geoid20)
+
+  off_network_x <- x[
+    x$zcta_geoid20 %in% off_network_geoids,
+  ]
+
+  if (
+    nrow(off_network_x) != length(off_network_geoids) ||
+    !all(st_is_empty(off_network_x))
+  ) {
+    stop(
+      "Off-network ZCTA validation failed for ",
+      m,
+      "-minute file."
+    )
+  }  
 
   if (
     nrow(x) != n_keep ||

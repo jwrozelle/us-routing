@@ -1,9 +1,4 @@
-# compile_zcta_isochrones_excluding_failed.R
-#
-# Reads existing ZCTA isochrone batch RDS files, excludes failed zcta_geoid20s,
-# and writes one sf RDS file per threshold.
-#
-# This script does NOT call OSRM. It only compiles already-created batch files.
+# NO LONGER NEEDED TO RUN
 
 library(sf)
 
