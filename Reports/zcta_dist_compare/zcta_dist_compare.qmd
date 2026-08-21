@@ -1,0 +1,577 @@
+---
+title: "Distance Methods Comparison"
+format:
+  html:
+    toc: true
+    toc-location: left
+    toc-depth: 4
+    toc-title: "Contents"
+    embed-resources: true
+---
+
+
+```{r}
+#| label: load_environment
+#| include: FALSE
+#| echo: false
+#| message: false
+#| warning: false
+
+library(data.table)
+library(dplyr)
+library(DBI)
+library(RPostgres)
+library(keyring)
+
+
+# read in the .Renv
+readRenviron(file.path("/data", "projects", "pharmacy-osrm", ".Renviron"))
+
+# Paths
+scratch_dir <- Sys.getenv("SCRATCH_DIR")
+repo_dir <- Sys.getenv("REPO_DIR")
+geo_directory <- file.path(scratch_dir, "Data", "Geo", "USA")
+network_dir <- file.path(geo_directory, "network_distances")
+old_repoData <- file.path(scratch_dir, "Data", "repoData", "medicareDStructuralRacism")
+
+
+# environment variables
+years <- 2024
+names(years) <- paste0("y", years)
+
+# Configure DB connection
+source(file.path(repo_dir, "R", "functions", "db_functions.R"))
+tunnel_pid <- start_ssh_tunnel()
+con <- set_maindb_conn()
+
+# color scheme
+urbanicity_colors <- c(
+  "1 — Urban" = "#F8766D",
+  "2 — Suburban" = "#00BA38",
+  "3 — Rural" = "#619CFF"
+)
+
+```
+
+```{r}
+#| label: pull_data
+#| echo: FALSE
+
+# dbListFields(
+#   con,
+#   name = DBI::Id(schema = "raw", table = "pharmacy_year")
+# )
+
+# RUCA info
+# DBI::dbListFields(con, Id(schema = "raw", table = "zcta_23_ruca"))
+zip_ruca.df <- DBI::dbGetQuery(
+  con, 
+  "SELECT zip_code, zcta, primary_ruca, secondary_ruca, primary_4lvl, secondary_5lvl_30pct 
+  FROM raw.zcta_23_ruca")
+
+# tract attributes
+# DBI::dbListFields(con, Id(schema = "admin", table = "zcta_attributes_acs5_18to22"))
+zcta_attributes.df <- DBI::dbGetQuery(
+  con,
+  '
+  SELECT
+    zcta_geoid20,
+    dev_class,
+    pop_dens_sqmi,
+    hh_vehicle_pct,
+    total_estimate
+  FROM admin.zcta_attributes_acs5_18to22
+  '
+)
+
+## Distance ####
+
+# ### Driving ####
+# zcta_nPhar_drive_dist.df <- DBI::dbGetQuery(
+#   con,
+#   "
+#   WITH pharmacy2024_addresses AS (
+#     SELECT DISTINCT
+#       addresskey
+#     FROM raw.pharmacy_year
+#     WHERE year = 2024
+#       AND addresskey IS NOT NULL
+#   ),
+#   ranked AS (
+#     SELECT
+#       r.tract_geoid,
+#       r.addresskey,
+#       r.distance_driving_meters / 1609.344
+#         AS distance_driving_miles,
+#       RANK() OVER (
+#         PARTITION BY r.tract_geoid
+#         ORDER BY r.distance_driving_meters
+#       ) AS distance_rank
+#     FROM admin.tract_eac_pharm20_osrm_drive AS r
+#     INNER JOIN pharmacy2024_addresses AS p
+#       ON r.addresskey = p.addresskey
+#     WHERE r.distance_driving_meters IS NOT NULL
+#   )
+#   SELECT
+#     tract_geoid AS \"GEOID\",
+#     addresskey,
+#     distance_driving_miles
+#   FROM ranked
+#   WHERE distance_rank = 1;
+#   "
+# )
+
+
+# ### Foot ####
+# tract_nPhar_foot_dist.df <- DBI::dbGetQuery(
+#   con,
+#   "
+#   WITH pharmacy2024_addresses AS (
+#     SELECT DISTINCT
+#       addresskey
+#     FROM raw.pharmacy_year
+#     WHERE year = 2024
+#       AND addresskey IS NOT NULL
+#   ),
+#   ranked AS (
+#     SELECT
+#       r.tract_geoid,
+#       r.addresskey,
+#       r.distance_walking_meters / 1609.344
+#         AS distance_walking_miles,
+#       RANK() OVER (
+#         PARTITION BY r.tract_geoid
+#         ORDER BY r.distance_walking_meters
+#       ) AS distance_rank
+#     FROM admin.tract_eac_pharm20_osrm_foot AS r
+#     INNER JOIN pharmacy2024_addresses AS p
+#       ON r.addresskey = p.addresskey
+#     WHERE r.distance_walking_meters IS NOT NULL
+#   )
+#   SELECT
+#     tract_geoid AS \"GEOID\",
+#     addresskey,
+#     distance_walking_miles
+#   FROM ranked
+#   WHERE distance_rank = 1;
+#   "
+# )
+
+
+# ## Time ####
+
+# ### Driving ####
+# tract_nPhar_drive_time.df <- DBI::dbGetQuery(
+#   con,
+#   "
+#   WITH pharmacy2024_addresses AS (
+#     SELECT DISTINCT
+#       addresskey
+#     FROM raw.pharmacy_year
+#     WHERE year = 2024
+#       AND addresskey IS NOT NULL
+#   ),
+#   ranked AS (
+#     SELECT
+#       r.tract_geoid,
+#       r.addresskey,
+#       r.time_driving_min,
+#       RANK() OVER (
+#         PARTITION BY r.tract_geoid
+#         ORDER BY r.time_driving_min
+#       ) AS time_rank
+#     FROM admin.tract_eac_pharm20_osrm_drive AS r
+#     INNER JOIN pharmacy2024_addresses AS p
+#       ON r.addresskey = p.addresskey
+#     WHERE r.time_driving_min IS NOT NULL
+#   )
+#   SELECT
+#     tract_geoid AS \"GEOID\",
+#     addresskey,
+#     time_driving_min
+#   FROM ranked
+#   WHERE time_rank = 1;
+#   "
+# )
+
+
+# ### Foot ####
+# tract_nPhar_foot_time.df <- DBI::dbGetQuery(
+#   con,
+#   "
+#   WITH pharmacy2024_addresses AS (
+#     SELECT DISTINCT
+#       addresskey
+#     FROM raw.pharmacy_year
+#     WHERE year = 2024
+#       AND addresskey IS NOT NULL
+#   ),
+#   ranked AS (
+#     SELECT
+#       r.tract_geoid,
+#       r.addresskey,
+#       r.time_walking_min,
+#       RANK() OVER (
+#         PARTITION BY r.tract_geoid
+#         ORDER BY r.time_walking_min
+#       ) AS time_rank
+#     FROM admin.tract_eac_pharm20_osrm_foot AS r
+#     INNER JOIN pharmacy2024_addresses AS p
+#       ON r.addresskey = p.addresskey
+#     WHERE r.time_walking_min IS NOT NULL
+#   )
+#   SELECT
+#     tract_geoid AS \"GEOID\",
+#     addresskey,
+#     time_walking_min
+#   FROM ranked
+#   WHERE time_rank = 1;
+#   "
+# )
+
+
+# Pharmacies that are open in 2024
+#
+# Keep this object for the subsequent R joins that attach NCPDPIDs and resolve
+# exact distance/time ties by numeric NCPDPID.
+pharmacy2024.df <- DBI::dbGetQuery(
+  con,
+  "
+  SELECT
+    ncpdpid,
+    addresskey
+  FROM raw.pharmacy_year
+  WHERE year = 2024;
+  "
+)
+
+# # Straight-line distance from the tract population-weighted centroid
+# # to the nearest pharmacy open in 2024
+# zcta_nPhar_popCentroid.df <- DBI::dbGetQuery(
+#   con,
+#   "
+#   SELECT
+#     tract_geoid AS \"GEOID\",
+#     distance_miles AS \"minDist_popCentroid_miles\",
+#     ncpdpid AS \"NCPDPID_popCentroid_miles\"
+#   FROM analysis.zcta_2020_nearest_pharmacy_by_year
+#   WHERE year = 2024;
+#   "
+# )
+
+# tract_pharmacy info
+zctaPharm_in60mins.dt <- data.table::fread(
+  file.path(geo_directory, "network_distances", "zcta_pharmacies_within60_or_nearest20_driving", "zcta_pharmacies_within60_or_nearest20_driving.csv"),
+  colClasses = list(
+    character = c("zcta_geoid20", "AddressKey")
+  )
+)
+
+zctaPharm_in60mins_2024.dt <- dplyr::filter(
+  zctaPharm_in60mins.dt,
+  AddressKey %in% pharmacy2024.df$addresskey
+)
+
+zcta_lvl_dist.dt <- zctaPharm_in60mins_2024.dt[
+  ,
+  .(
+    min_drive_dist_miles = min(distance_driving_meters / 1609.34, na.rm = TRUE),
+    min_drive_time_mins = min(time_driving_min, na.rm = TRUE),
+    count_in_0p5mi_drive = sum(distance_driving_meters < (0.5 * 1609.34), na.rm = TRUE),
+    count_in_1mi_drive = sum(distance_driving_meters < (1 * 1609.34), na.rm = TRUE),
+    count_in_2mi_drive = sum(distance_driving_meters < (2 * 1609.34), na.rm = TRUE),
+    count_in_4mi_drive = sum(distance_driving_meters < (4 * 1609.34), na.rm = TRUE),
+    count_in_5mi_drive = sum(distance_driving_meters < (5 * 1609.34), na.rm = TRUE),
+    count_in_10mi_drive = sum(distance_driving_meters < (10 * 1609.34), na.rm = TRUE),
+    count_in_12mi_drive = sum(distance_driving_meters < (12 * 1609.34), na.rm = TRUE)
+  ),
+  by = zcta_geoid20
+]
+
+rm(zctaPharm_in60mins.dt, zctaPharm_in60mins_2024.dt)
+
+```
+
+```{r}
+#| label: process-ruca
+#| echo: false
+#| include: false
+
+# check to see if, among duplicated RUCAs (due to many to one zip to zcta join), there is 
+# differences in assignment on secondary ruca. There probably are - we just decide how often
+
+future::plan("multisession", workers = 20)
+
+zcta_ruca_summary.df <- future.apply::future_lapply(unique(zip_ruca.df$zcta), function(focal_zcta) {
+
+  one_zcta.df <- dplyr::filter(zip_ruca.df, zcta %in% focal_zcta) %>%
+    summarise(
+      total = n(),
+      unique_primary_rucas = length(unique(primary_ruca)),
+      unique_secondary_rucas = length(unique(secondary_ruca)),
+      primary_ruca = min(as.numeric(primary_ruca), na.rm = T),
+      secondary_ruca = min(as.numeric(secondary_ruca), na.rm = T)
+    )
+  
+  one_zcta.df$zcta <- focal_zcta
+
+  return(one_zcta.df)
+
+}) |> iotools::fdrbind()
+
+future::plan("sequential")
+
+# table(zcta_ruca_summary.df$total > 1)
+# table(zcta_ruca_summary.df$unique_primary_rucas > 1)
+# table(zcta_ruca_summary.df$unique_secondary_rucas > 1)
+
+zcta_ruca.df <- data.frame(zcta_geoid20 = unique(zip_ruca.df$zcta)[!is.na(unique(zip_ruca.df$zcta))])
+
+zcta_ruca.df <- merge(
+  zcta_ruca.df, zcta_ruca_summary.df[,c("zcta", "primary_ruca", "secondary_ruca")],
+  by.x = "zcta_geoid20", by.y = "zcta",
+  all.x = T, all.y = F
+)
+
+```
+
+```{r}
+#| label: merge-datasets
+#| echo: FALSE
+#| message: false
+#| warning: false
+
+# names(zcta_lvl_dist.dt)
+
+# Get all unique geoids across datasets
+zcta_geoids.vec <- unique(c(
+  zcta_ruca.df$zcta_geoid20,
+  zcta_attributes.df$zcta_geoid20,
+  zcta_lvl_dist.dt$zcta_geoid20
+))
+
+zcta_compare.df <- data.frame(zcta_geoid20 = zcta_geoids.vec) %>%
+  left_join(zcta_ruca.df, by = c("zcta_geoid20" = "zcta_geoid20")) %>%
+  left_join(zcta_attributes.df, by = "zcta_geoid20") %>%
+  left_join(zcta_lvl_dist.dt, by = "zcta_geoid20") 
+
+```
+
+
+```{r}
+#| label: prepare-metrics
+#| echo: FALSE
+
+library(tidyr)
+
+metric_order <- c(
+  "pharmDist_popWeight_2024",
+  "minDist_popCentroid_miles",
+  "minDist_drive_miles",
+  "minDist_foot_miles",
+  "minDist_drive_min",
+  "minDist_foot_min"
+)
+
+metric_labels <- c(
+  pharmDist_popWeight_2024 =
+    "PW miles (PSA paper)",
+  minDist_popCentroid_miles =
+    "PW centroid miles",
+  minDist_drive_miles =
+    "Minimum driving miles",
+  minDist_foot_miles =
+    "Minimum walking miles",
+  minDist_drive_min =
+    "Minimum driving minutes",
+  minDist_foot_min =
+    "Minimum walking minutes"
+)
+
+primary_ruca_labels <- c(
+  `1` = "1 — Metropolitan core",
+  `2` = "2 — Metropolitan high commuting",
+  `3` = "3 — Metropolitan low commuting",
+  `4` = "4 — Micropolitan core",
+  `5` = "5 — Micropolitan high commuting",
+  `6` = "6 — Micropolitan low commuting",
+  `7` = "7 — Small town core",
+  `8` = "8 — Small town high commuting",
+  `9` = "9 — Small town low commuting",
+  `10` = "10 — Rural",
+  `99` = "99 — Not coded"
+)
+
+secondary_density_labels <- c(
+  # 1 -- Metropolitan Core
+  "1.0: PD <1000",
+  "1.0: PD 1000–3000",
+  "1.0: PD >3000–5000",
+  "1.0: PD ≥5,000",
+  "1.1: PD <1000",
+  "1.1: PD 1000–3000",
+  "1.1: PD >3000–5000",
+  "1.1: PD ≥5,000",
+  # 2 -- Metropolitan high-commuting
+  "2.0: PD <1000",
+  "2.0: PD 1000–3000",
+  "2.0: PD >3000–5000",
+  "2.0: PD ≥5,000",
+  "2.1: PD <1000",
+  "2.1: PD 1000–3000",
+  "2.1: PD >3000–5000",
+  "2.1: PD ≥5,000",
+  # 3 -- Metropolitan low-commuting
+  "3.0: PD <1000",
+  "3.0: PD 1000–3000",
+  "3.0: PD >3000–5000",
+  "3.0: PD ≥5,000",
+  # 4 -- Micropolitan Core
+  "4.0: PD <1000",
+  "4.0: PD 1000–3000",
+  "4.0: PD >3000–5000",
+  "4.0: PD ≥5,000",
+  "4.1: PD <1000",
+  "4.1: PD 1000–3000",
+  "4.1: PD >3000–5000",
+  "4.1: PD ≥5,000",
+  # 5 -- Micropolitan high commuting
+  "5.0: PD <1000",
+  "5.0: PD 1000–3000",
+  "5.0: PD >3000–5000",
+  "5.0: PD ≥5,000",
+  "5.1: PD <1000",
+  "5.1: PD 1000–3000",
+  "5.1: PD >3000–5000",
+  "5.1: PD ≥5,000",
+  # 6 -- Micropolitan low-commuting
+  "6.0: PD <1000",
+  "6.0: PD 1000–3000",
+  "6.0: PD >3000–5000",
+  "6.0: PD ≥5,000",
+  # 7 -- Small town core
+  "7.0: PD <1000",
+  "7.0: PD 1000–3000",
+  "7.0: PD >3000–5000",
+  "7.0: PD ≥5,000",
+  "7.1: PD <1000",
+  "7.1: PD 1000–3000",
+  "7.1: PD >3000–5000",
+  "7.1: PD ≥5,000",
+  "7.2: PD <1000",
+  "7.2: PD 1000–3000",
+  "7.2: PD >3000–5000",
+  "7.2: PD ≥5,000",
+  # 8 -- Small town high-commuting
+  "8.0: PD <1000",
+  "8.0: PD 1000–3000",
+  "8.0: PD >3000–5000",
+  "8.0: PD ≥5,000",
+  "8.1: PD <1000",
+  "8.1: PD 1000–3000",
+  "8.1: PD >3000–5000",
+  "8.1: PD ≥5,000",
+  "8.2: PD <1000",
+  "8.2: PD 1000–3000",
+  "8.2: PD >3000–5000",
+  "8.2: PD ≥5,000",
+  # 9 Small town low-commuting
+  "9.0: PD <1000",
+  "9.0: PD 1000–3000",
+  "9.0: PD >3000–5000",
+  "9.0: PD ≥5,000",
+  # 10 Rural area
+  "10.0: PD <1000",
+  "10.0: PD 1000–3000",
+  "10.0: PD >3000–5000",
+  "10.0: PD ≥5,000",
+  "10.1: PD <1000",
+  "10.1: PD 1000–3000",
+  "10.1: PD >3000–5000",
+  "10.1: PD ≥5,000",
+  "10.2: PD <1000",
+  "10.2: PD 1000–3000",
+  "10.2: PD >3000–5000",
+  "10.2: PD ≥5,000",
+  "10.3: PD <1000",
+  "10.3: PD 1000–3000",
+  "10.3: PD >3000–5000",
+  "10.3: PD ≥5,000"
+)
+
+# table(tract_compare.df$mmsa_category, useNA = "ifany")
+# CBSA urbanicity
+tract_compare.df$cbsa_urban <- 3
+tract_compare.df$cbsa_urban <- ifelse(
+  !is.na(tract_compare.df$mmsa_category),
+  2,
+  tract_compare.df$cbsa_urban
+)
+tract_compare.df$cbsa_urban <- ifelse(
+  tract_compare.df$mmsa_category %in% "Metropolitan Statistical Area" & tract_compare.df$central %in% 1,
+  1,
+  tract_compare.df$cbsa_urban 
+)
+
+# table(tract_compare.df$cbsa_urban, useNA = "ifany")
+
+tract_metrics_long.df <- tract_compare.df %>%
+  mutate(
+    dev_class = factor(
+      tolower(as.character(dev_class)),
+      levels = c(
+        "urban",
+        "suburban",
+        "rural"
+      ),
+      labels = c(
+        "Urban",
+        "Suburban",
+        "Rural"
+      )
+    ),
+    primary_ruca = factor(
+      as.character(primary_ruca),
+      levels = names(primary_ruca_labels),
+      labels = unname(primary_ruca_labels)
+    ),
+    secondary_ruca = secondary_ruca,
+    popDens_4lvl = case_when(
+      popDens_sqmi < 1000 ~ "<1000",
+      popDens_sqmi >= 1000 & popDens_sqmi <= 3000 ~ "1000–3000",
+      popDens_sqmi >3000 & popDens_sqmi < 5000 ~ ">3000–5000",
+      popDens_sqmi >= 5000 ~ "≥5,000",
+      TRUE ~ NA_character_
+    ),
+    secondary_density = factor(
+      paste0(secondary_ruca, ": PD ", popDens_4lvl),
+      # sort by secondary RUCA code, then by population density category
+      levels = secondary_density_labels
+    ),
+    cbsa_urban = factor(
+      cbsa_urban,
+      levels = c(
+        1,2,3
+      ),
+      labels = c(
+        "Metro Central",
+        "Other Metro or Micro",
+        "Not CBSA"
+      )
+      
+    )
+
+  ) %>%
+  pivot_longer(
+    cols = all_of(metric_order),
+    names_to = "metric_id",
+    values_to = "value"
+  ) %>%
+  mutate(
+    metric = factor(
+      metric_id,
+      levels = metric_order,
+      labels = unname(metric_labels)
+    )
+  )
+```

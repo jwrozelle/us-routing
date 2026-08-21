@@ -54,7 +54,10 @@ out_dir <- file.path(
   "zcta_pharmacies_within60_or_nearest20_driving"
 )
 
-dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+if (!dir.exists(out_dir)) {
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+}
+
 
 primary_temp_dir <- file.path(out_dir, "primary_temp")
 final_rds_dir <- file.path(out_dir, "rds_parts")
@@ -982,15 +985,17 @@ message(
 )
 
 
-# Optional: combine RDS partitions later ####
-#
+# # Optional: combine RDS partitions later ####
+# manifest <- readRDS(manifest_file)
+
+
 # result <- rbindlist(
 #   lapply(
 #     manifest$rds_part_files,
 #     readRDS
 #   )
 # )
-#
+
 # saveRDS(
 #   as.data.frame(result),
 #   file.path(
