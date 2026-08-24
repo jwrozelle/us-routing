@@ -1206,7 +1206,7 @@ make_metric_table(
 #| label: tbl-dev-class-summary
 #| echo: FALSE
 
-dev_class_summary.df <- tract_metrics_long.df %>%
+dev_class_summary.df <- zcta_metrics_long.df %>%
   filter(
     !is.na(dev_class)
   ) %>%
