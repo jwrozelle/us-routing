@@ -51,12 +51,12 @@ USING gist ((geom::geometry));
 
 DBI::dbExecute(con, "
 CREATE INDEX IF NOT EXISTS pharmacy_locations_addresskey_idx
-ON admin.pharmacy_locations (addresskey);
+ON ref.pharmacy_locations (addresskey);
 ")
 
 DBI::dbExecute(con, "
 CREATE INDEX IF NOT EXISTS pharmacy_locations_geom_gix
-ON admin.pharmacy_locations
+ON ref.pharmacy_locations
 USING gist ((geom::geometry));
 ")
 
@@ -141,7 +141,7 @@ SELECT DISTINCT
     ST_Transform(pl.geom::geometry, 4326) AS geom_4326,
     ST_Transform(pl.geom::geometry, 4326)::geography AS geog_4326
 FROM raw.pharmacy_year py
-JOIN admin.pharmacy_locations pl
+JOIN ref.pharmacy_locations pl
   ON pl.addresskey = py.addresskey
 WHERE py.year IS NOT NULL
   AND py.ncpdpid IS NOT NULL

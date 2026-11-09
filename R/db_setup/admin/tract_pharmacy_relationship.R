@@ -103,7 +103,7 @@ DBI::dbExecute(
     pt.tract_geoid,
     loc.geom
   FROM raw.pharmacy_year py
-  LEFT JOIN admin.pharmacy_locations loc
+  LEFT JOIN ref.pharmacy_locations loc
     ON py.addresskey = loc.addresskey
   LEFT JOIN admin.pharmacy_tract_2020 pt
     ON py.addresskey = pt.addresskey;

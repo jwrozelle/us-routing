@@ -245,19 +245,22 @@ pharmacy2024.df <- DBI::dbGetQuery(
   "
 )
 
-# # Straight-line distance from the zcta population-weighted centroid
-# # to the nearest pharmacy open in 2024
-# zcta_nPhar_popCentroid.df <- DBI::dbGetQuery(
-#   con,
-#   "
-#   SELECT
-#     zcta_geoid AS \"GEOID\",
-#     distance_miles AS \"minDist_popCentroid_miles\",
-#     ncpdpid AS \"NCPDPID_popCentroid_miles\"
-#   FROM analysis.zcta_2020_nearest_pharmacy_by_year
-#   WHERE year = 2024;
-#   "
-# )
+# Straight-line distance from the zcta population-weighted centroid
+# to the nearest pharmacy open in 2024
+# Must run R/geodesic_calc/zcta20_geodesic.R
+zcta_pharm_pairs.dt <- readRDS(file.path(repo_dir, "zcta_pharmacy_geodesic.rds"))
+zcta_pharm_pairs.dt <- dplyr::filter(
+  zcta_pharm_pairs.dt,
+  addresskey %in% pharmacy2024.df$addresskey
+)
+
+zcta_lvl_geo_dist.dt <- zcta_pharm_pairs.dt[
+  ,
+  .(
+    min_geo_dist_miles = min(zcta_pharm_gd_dist_meters, na.rm = T) / 1609.34
+  ),
+  by = zcta_geoid20
+]
 
 # zcta_pharmacy info
 zctaPharm_in60mins.dt <- data.table::fread(
@@ -365,9 +368,10 @@ zcta_geoids.vec <- unique(c(
 zcta_compare.df <- data.frame(zcta_geoid20 = zcta_geoids.vec) %>%
   left_join(zcta_ruca.df, by = c("zcta_geoid20" = "zcta_geoid20")) %>%
   left_join(zcta_attributes.df, by = "zcta_geoid20") %>%
-  left_join(zcta_lvl_dist.dt, by = "zcta_geoid20") 
+  left_join(zcta_lvl_dist.dt, by = "zcta_geoid20") %>%
+  left_join(zcta_lvl_geo_dist.dt, by = "zcta_geoid20")
 
-names(zcta_compare.df)
+# names(zcta_compare.df)
 
 ```
 
@@ -380,7 +384,7 @@ library(tidyr)
 
 metric_order <- c(
   # "pharmDist_popWeight_2024",
-  # "minDist_popCentroid_miles",
+  "min_geo_dist_miles",
   "min_drive_dist_miles",
   # "minDist_foot_miles",
   "min_drive_time_mins"#,
@@ -390,8 +394,8 @@ metric_order <- c(
 metric_labels <- c(
   # pharmDist_popWeight_2024 =
   #   "PW miles (PSA paper)",
-  # minDist_popCentroid_miles =
-  #   "PW centroid miles",
+  min_geo_dist_miles =
+    "PW centroid miles",
   min_drive_dist_miles =
     "Minimum driving miles",
   # minDist_foot_miles =
@@ -1102,6 +1106,15 @@ make_metric_table(
 ### Using *road network distance* to nearest and count in *10 miles* {#network-miles-count}
 
 ```{r}
+#| label: secondary_ruca_explore
+#| eval: false
+#| include: false
+
+table(zcta_compare.df$secondary_ruca, zcta_compare.df$dev_class)
+
+```
+
+```{r}
 #| label: analyze-density-1000-3000
 #| echo: false
 #| warning: false
@@ -1111,376 +1124,8 @@ make_metric_table(
 
 
 ## Helper functions ####
+source(file.path(repo_dir, "R", "functions", "summary_functions.R"))
 
-weighted_median <- function(
-  x,
-  weights
-) {
-  valid <- is.finite(x) &
-    is.finite(weights) &
-    weights > 0
-
-  x <- x[valid]
-  weights <- weights[valid]
-
-  if (length(x) == 0) {
-    return(NA_real_)
-  }
-
-  ordering <- order(x)
-
-  x <- x[ordering]
-  weights <- weights[ordering]
-
-  cumulative_weight <- cumsum(weights)
-
-  x[
-    which(
-      cumulative_weight >= sum(weights) / 2
-    )[1]
-  ]
-}
-
-
-weighted_mean_safe <- function(
-  x,
-  weights
-) {
-  valid <- is.finite(x) &
-    is.finite(weights) &
-    weights > 0
-
-  if (!any(valid)) {
-    return(NA_real_)
-  }
-
-  weighted.mean(
-    x[valid],
-    weights[valid]
-  )
-}
-
-
-weighted_sd <- function(
-  x,
-  weights
-) {
-  valid <- is.finite(x) &
-    is.finite(weights) &
-    weights > 0
-
-  x <- x[valid]
-  weights <- weights[valid]
-
-  if (length(x) < 2) {
-    return(NA_real_)
-  }
-
-  center <- weighted.mean(
-    x,
-    weights
-  )
-
-  sqrt(
-    sum(
-      weights * (x - center)^2
-    ) /
-      sum(weights)
-  )
-}
-
-
-weighted_robust_z <- function(
-  x,
-  weights
-) {
-  output <- rep(
-    NA_real_,
-    length(x)
-  )
-
-  valid <- is.finite(x) &
-    x >= 0 &
-    is.finite(weights) &
-    weights > 0
-
-  if (!any(valid)) {
-    return(output)
-  }
-
-  transformed <- log1p(
-    x[valid]
-  )
-
-  valid_weights <- weights[valid]
-
-  center <- weighted_median(
-    transformed,
-    valid_weights
-  )
-
-  spread <- 1.4826 * weighted_median(
-    abs(
-      transformed - center
-    ),
-    valid_weights
-  )
-
-  if (!is.finite(spread) || spread == 0) {
-    spread <- weighted_sd(
-      transformed,
-      valid_weights
-    )
-  }
-
-  if (!is.finite(spread) || spread == 0) {
-    output[valid] <- 0
-    return(output)
-  }
-
-  output[valid] <- (
-    transformed - center
-  ) / spread
-
-  output
-}
-
-
-weighted_r_squared <- function(
-  x,
-  group,
-  weights
-) {
-  valid <- is.finite(x) &
-    !is.na(group) &
-    is.finite(weights) &
-    weights > 0
-
-  x <- x[valid]
-  group <- droplevels(
-    factor(group[valid])
-  )
-  weights <- weights[valid]
-
-  overall_mean <- weighted.mean(
-    x,
-    weights
-  )
-
-  total_ss <- sum(
-    weights *
-      (x - overall_mean)^2
-  )
-
-  if (!is.finite(total_ss) || total_ss == 0) {
-    return(NA_real_)
-  }
-
-  fitted <- rep(
-    NA_real_,
-    length(x)
-  )
-
-  for (group_level in levels(group)) {
-    in_group <- group == group_level
-
-    fitted[in_group] <- weighted.mean(
-      x[in_group],
-      weights[in_group]
-    )
-  }
-
-  within_ss <- sum(
-    weights *
-      (x - fitted)^2
-  )
-
-  1 - within_ss / total_ss
-}
-
-
-weighted_multivariate_r_squared <- function(
-  x,
-  group,
-  weights
-) {
-  x <- as.matrix(x)
-
-  valid <- apply(
-    x,
-    1,
-    function(row) {
-      all(is.finite(row))
-    }
-  ) &
-    !is.na(group) &
-    is.finite(weights) &
-    weights > 0
-
-  x <- x[valid, , drop = FALSE]
-  group <- droplevels(
-    factor(group[valid])
-  )
-  weights <- weights[valid]
-
-  overall_means <- colSums(
-    x * weights
-  ) /
-    sum(weights)
-
-  total_ss <- sum(
-    (
-      x -
-        matrix(
-          overall_means,
-          nrow = nrow(x),
-          ncol = ncol(x),
-          byrow = TRUE
-        )
-    )^2 *
-      weights
-  )
-
-  fitted <- matrix(
-    NA_real_,
-    nrow = nrow(x),
-    ncol = ncol(x)
-  )
-
-  for (group_level in levels(group)) {
-    in_group <- group == group_level
-
-    group_means <- colSums(
-      x[in_group, , drop = FALSE] *
-        weights[in_group]
-    ) /
-      sum(
-        weights[in_group]
-      )
-
-    fitted[in_group, ] <- matrix(
-      group_means,
-      nrow = sum(in_group),
-      ncol = ncol(x),
-      byrow = TRUE
-    )
-  }
-
-  within_ss <- sum(
-    (x - fitted)^2 *
-      weights
-  )
-
-  1 - within_ss / total_ss
-}
-
-
-weighted_ward_clusters <- function(
-  x,
-  weights,
-  k = 3L
-) {
-  x <- as.matrix(x)
-  weights <- as.numeric(weights)
-
-  if (nrow(x) < k) {
-    stop(
-      "The number of cells must be at least as large as k."
-    )
-  }
-
-  if (
-    length(weights) != nrow(x) ||
-      any(!is.finite(weights)) ||
-      any(weights <= 0)
-  ) {
-    stop(
-      "All clustering weights must be positive and finite."
-    )
-  }
-
-  # Begin with each cell as its own cluster
-  clusters <- lapply(
-    seq_len(nrow(x)),
-    function(i) i
-  )
-
-  centers <- lapply(
-    seq_len(nrow(x)),
-    function(i) x[i, ]
-  )
-
-  cluster_weights <- weights
-
-  while (length(clusters) > k) {
-    n_clusters <- length(clusters)
-
-    best_i <- NA_integer_
-    best_j <- NA_integer_
-    best_cost <- Inf
-
-    for (i in seq_len(n_clusters - 1L)) {
-      for (j in seq.int(i + 1L, n_clusters)) {
-        difference <- centers[[i]] -
-          centers[[j]]
-
-        merge_cost <- (
-          cluster_weights[i] *
-            cluster_weights[j] /
-            (
-              cluster_weights[i] +
-                cluster_weights[j]
-            )
-        ) *
-          sum(
-            difference^2
-          )
-
-        if (merge_cost < best_cost) {
-          best_cost <- merge_cost
-          best_i <- i
-          best_j <- j
-        }
-      }
-    }
-
-    combined_weight <-
-      cluster_weights[best_i] +
-      cluster_weights[best_j]
-
-    combined_center <- (
-      cluster_weights[best_i] *
-        centers[[best_i]] +
-        cluster_weights[best_j] *
-        centers[[best_j]]
-    ) /
-      combined_weight
-
-    clusters[[best_i]] <- c(
-      clusters[[best_i]],
-      clusters[[best_j]]
-    )
-
-    centers[[best_i]] <- combined_center
-    cluster_weights[best_i] <- combined_weight
-
-    clusters <- clusters[-best_j]
-    centers <- centers[-best_j]
-    cluster_weights <- cluster_weights[-best_j]
-  }
-
-  assignment <- integer(
-    nrow(x)
-  )
-
-  for (cluster_number in seq_along(clusters)) {
-    assignment[
-      clusters[[cluster_number]]
-    ] <- cluster_number
-  }
-
-  assignment
-}
 
 
 run_density_scheme <- function(
@@ -2737,11 +2382,11 @@ density_1000_3000_vNetMiles.results <- run_density_scheme_vNetMiles(
 #| include: false
 #| eval: false
 
-names(density_1000_3000_vNetMiles.results)
-nrow(density_1000_3000_vNetMiles.results$analysis_data)
-names(density_1000_3000_vNetMiles.results$analysis_data)
-names(density_1000_3000_vNetMiles.results$zcta_clusters)
-nrow(density_1000_3000_vNetMiles.results$zcta_clusters)
+# names(density_1000_3000_vNetMiles.results)
+# nrow(density_1000_3000_vNetMiles.results$analysis_data)
+# names(density_1000_3000_vNetMiles.results$analysis_data)
+# names(density_1000_3000_vNetMiles.results$zcta_clusters)
+# nrow(density_1000_3000_vNetMiles.results$zcta_clusters)
 
 states_look.df <- dplyr::filter(zcta_compare.df, dev_class %in% c("urban", "suburban") & secondary_ruca %in% c(10.0))
 
@@ -3059,6 +2704,7 @@ make_density_display_vNetMiles <- function(
     fit_table = fit_table
   )
 }
+
 ```
 
 ##### Access plot
@@ -3132,10 +2778,587 @@ ruca_density_table
 
 ```
 
+## Detailed percentiles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+# unique(density_1000_3000.results$tract_clusters$cluster)
+
+zcta_metrics_long_v2.df <- merge(
+  zcta_metrics_long.df, density_1000_3000_vNetMiles.results$zcta_clusters[, c("zcta_geoid20", "cluster")],
+  by = "zcta_geoid20",
+  all.x = T, all.y = F)
 
 
+new_class_summary.df <- zcta_metrics_long_v2.df %>%
+  filter(
+    !is.na(cluster)
+  ) %>%
+  summarize_metrics(
+    group_vars = "cluster"
+  )
+
+make_metric_table(
+  summary_data = new_class_summary.df,
+  title = "Pharmacy-distance metrics by updated categories",
+  group_col = "metric",
+  row_col = "cluster"
+)
+
+```
+
+## Distances
+
+### Driving miles
+
+```{r}
+#| label: distance_table
+#| echo: false
+
+drive_miles.df <- dplyr::filter(zcta_metrics_long_v2.df, metric %in% c("Minimum driving miles"))
+
+drive_summary.df <- drive_miles.df %>%
+  filter(!is.na(cluster)) %>%
+  group_by(cluster) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+drive_summary.df |> gt::gt()
+
+```
+
+### PW centroid miles
+
+```{r}
+#| label: distance_table_pw_centroid
+#| echo: false
+
+pw_centroid_miles.df <- dplyr::filter(zcta_metrics_long_v2.df, metric %in% c("PW centroid miles"))
+
+pw_centroid_summary.df <- pw_centroid_miles.df %>%
+  filter(!is.na(cluster)) %>%
+  group_by(cluster) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+pw_centroid_summary.df |> gt::gt()
+
+```
 
 
+## Population level
+
+```{r}
+#| include: false
+#| echo: false
+#| warning: false
+#| message: false
 
 
+## Population-weighted tables ####
 
+### Helper functions ####
+
+weighted_quantile <- function(x, w, probs) {
+
+  keep <- is.finite(x) &
+    is.finite(w) &
+    w > 0
+
+  x <- x[keep]
+  w <- w[keep]
+
+  if (length(x) == 0) {
+    return(rep(NA_real_, length(probs)))
+  }
+
+  ord <- order(x)
+
+  x <- x[ord]
+  w <- w[ord]
+
+  cumulative_weight <- cumsum(w) / sum(w)
+
+  sapply(
+    probs,
+    function(p) {
+      x[which(cumulative_weight >= p)[1]]
+    }
+  )
+}
+
+
+weighted_sd <- function(x, w) {
+
+  keep <- is.finite(x) &
+    is.finite(w) &
+    w > 0
+
+  x <- x[keep]
+  w <- w[keep]
+
+  if (length(x) == 0) {
+    return(NA_real_)
+  }
+
+  weighted_mean <- weighted.mean(
+    x,
+    w
+  )
+
+  sqrt(
+    sum(
+      w * (x - weighted_mean)^2
+    ) /
+      sum(w)
+  )
+}
+
+
+format_population_n_pct <- function(
+  n,
+  total
+) {
+
+  if (
+    !is.finite(total) ||
+      total <= 0
+  ) {
+    return("—")
+  }
+
+  paste0(
+    format(
+      round(n),
+      big.mark = ",",
+      scientific = FALSE,
+      trim = TRUE
+    ),
+    " (",
+    round(
+      n / total * 100,
+      1
+    ),
+    "%)"
+  )
+}
+```
+
+
+### Detailed percentiles — population weighted ####
+
+#### 1000 -- 3000 Middle population density category ####
+```{r}
+#| label: population-weighted-percentiles
+#| echo: false
+#| warning: false
+#| message: false
+
+population_class_summary.df <- zcta_metrics_long_v2.df %>%
+  filter(
+    !is.na(cluster)
+  ) %>%
+  group_by(
+    cluster,
+    metric
+  ) %>%
+  summarise(
+
+    N = sum(
+      total_estimate[
+        is.finite(value) &
+          is.finite(total_estimate) &
+          total_estimate > 0
+      ],
+      na.rm = TRUE
+    ),
+
+    Missing = sum(
+      total_estimate[
+        !is.finite(value) &
+          is.finite(total_estimate) &
+          total_estimate > 0
+      ],
+      na.rm = TRUE
+    ),
+
+    Mean = weighted.mean(
+      value[
+        is.finite(value) &
+          is.finite(total_estimate) &
+          total_estimate > 0
+      ],
+      total_estimate[
+        is.finite(value) &
+          is.finite(total_estimate) &
+          total_estimate > 0
+      ]
+    ),
+
+    Median = weighted_quantile(
+      value,
+      total_estimate,
+      probs = 0.50
+    ),
+
+    SD = weighted_sd(
+      value,
+      total_estimate
+    ),
+
+    P5 = weighted_quantile(
+      value,
+      total_estimate,
+      probs = 0.05
+    ),
+
+    P10 = weighted_quantile(
+      value,
+      total_estimate,
+      probs = 0.10
+    ),
+
+    P25 = weighted_quantile(
+      value,
+      total_estimate,
+      probs = 0.25
+    ),
+
+    P50 = weighted_quantile(
+      value,
+      total_estimate,
+      probs = 0.50
+    ),
+
+    P75 = weighted_quantile(
+      value,
+      total_estimate,
+      probs = 0.75
+    ),
+
+    P90 = weighted_quantile(
+      value,
+      total_estimate,
+      probs = 0.90
+    ),
+
+    P95 = weighted_quantile(
+      value,
+      total_estimate,
+      probs = 0.95
+    ),
+
+    .groups = "drop"
+  )
+
+
+make_metric_table(
+  summary_data = population_class_summary.df,
+  title = "Population-weighted pharmacy-distance metrics by updated categories",
+  group_col = "metric",
+  row_col = "cluster"
+) %>%
+  gt::cols_label(
+    N = "Population",
+    Missing = "Missing population"
+  )
+```
+
+
+### Distances — population weighted ####
+
+#### Driving miles ####
+```{r}
+#| label: population-distance-driving-table
+#| echo: false
+#| warning: false
+#| message: false
+
+drive_miles_population.df <- zcta_metrics_long_v2.df %>%
+  filter(
+    metric %in% "Minimum driving miles"
+  )
+
+
+drive_population_summary.df <- drive_miles_population.df %>%
+  filter(
+    !is.na(cluster)
+  ) %>%
+  group_by(
+    cluster
+  ) %>%
+  summarise(
+
+    total_population = sum(
+      total_estimate[
+        is.finite(value) &
+          is.finite(total_estimate) &
+          total_estimate > 0
+      ],
+      na.rm = TRUE
+    ),
+
+    `0.5 miles` = format_population_n_pct(
+      sum(
+        total_estimate[
+          is.finite(value) &
+            value > 0.5 &
+            is.finite(total_estimate) &
+            total_estimate > 0
+        ],
+        na.rm = TRUE
+      ),
+      total_population
+    ),
+
+    `1 mile` = format_population_n_pct(
+      sum(
+        total_estimate[
+          is.finite(value) &
+            value > 1 &
+            is.finite(total_estimate) &
+            total_estimate > 0
+        ],
+        na.rm = TRUE
+      ),
+      total_population
+    ),
+
+    `2 miles` = format_population_n_pct(
+      sum(
+        total_estimate[
+          is.finite(value) &
+            value > 2 &
+            is.finite(total_estimate) &
+            total_estimate > 0
+        ],
+        na.rm = TRUE
+      ),
+      total_population
+    ),
+
+    `4 miles` = format_population_n_pct(
+      sum(
+        total_estimate[
+          is.finite(value) &
+            value > 4 &
+            is.finite(total_estimate) &
+            total_estimate > 0
+        ],
+        na.rm = TRUE
+      ),
+      total_population
+    ),
+
+    `5 miles` = format_population_n_pct(
+      sum(
+        total_estimate[
+          is.finite(value) &
+            value > 5 &
+            is.finite(total_estimate) &
+            total_estimate > 0
+        ],
+        na.rm = TRUE
+      ),
+      total_population
+    ),
+
+    `10 miles` = format_population_n_pct(
+      sum(
+        total_estimate[
+          is.finite(value) &
+            value > 10 &
+            is.finite(total_estimate) &
+            total_estimate > 0
+        ],
+        na.rm = TRUE
+      ),
+      total_population
+    ),
+
+    `15 miles` = format_population_n_pct(
+      sum(
+        total_estimate[
+          is.finite(value) &
+            value > 15 &
+            is.finite(total_estimate) &
+            total_estimate > 0
+        ],
+        na.rm = TRUE
+      ),
+      total_population
+    ),
+
+    .groups = "drop"
+  )
+
+
+drive_population_summary.df %>%
+  gt::gt() %>%
+  gt::cols_label(
+    total_population = "Population"
+  ) %>%
+  gt::fmt_number(
+    columns = total_population,
+    decimals = 0,
+    use_seps = TRUE
+  )
+```
+
+
+#### PW centroid miles ####
+```{r}
+#| label: population-distance-pw-centroid-table
+#| echo: false
+#| warning: false
+#| message: false
+
+pw_centroid_miles_population.df <- zcta_metrics_long_v2.df %>%
+  filter(
+    metric %in% "PW centroid miles"
+  )
+
+
+pw_centroid_population_summary.df <- pw_centroid_miles_population.df %>%
+  filter(
+    !is.na(cluster)
+  ) %>%
+  group_by(
+    cluster
+  ) %>%
+  summarise(
+
+    total_population = sum(
+      total_estimate[
+        is.finite(value) &
+          is.finite(total_estimate) &
+          total_estimate > 0
+      ],
+      na.rm = TRUE
+    ),
+
+    `0.5 miles` = format_population_n_pct(
+      sum(
+        total_estimate[
+          is.finite(value) &
+            value > 0.5 &
+            is.finite(total_estimate) &
+            total_estimate > 0
+        ],
+        na.rm = TRUE
+      ),
+      total_population
+    ),
+
+    `1 mile` = format_population_n_pct(
+      sum(
+        total_estimate[
+          is.finite(value) &
+            value > 1 &
+            is.finite(total_estimate) &
+            total_estimate > 0
+        ],
+        na.rm = TRUE
+      ),
+      total_population
+    ),
+
+    `2 miles` = format_population_n_pct(
+      sum(
+        total_estimate[
+          is.finite(value) &
+            value > 2 &
+            is.finite(total_estimate) &
+            total_estimate > 0
+        ],
+        na.rm = TRUE
+      ),
+      total_population
+    ),
+
+    `4 miles` = format_population_n_pct(
+      sum(
+        total_estimate[
+          is.finite(value) &
+            value > 4 &
+            is.finite(total_estimate) &
+            total_estimate > 0
+        ],
+        na.rm = TRUE
+      ),
+      total_population
+    ),
+
+    `5 miles` = format_population_n_pct(
+      sum(
+        total_estimate[
+          is.finite(value) &
+            value > 5 &
+            is.finite(total_estimate) &
+            total_estimate > 0
+        ],
+        na.rm = TRUE
+      ),
+      total_population
+    ),
+
+    `10 miles` = format_population_n_pct(
+      sum(
+        total_estimate[
+          is.finite(value) &
+            value > 10 &
+            is.finite(total_estimate) &
+            total_estimate > 0
+        ],
+        na.rm = TRUE
+      ),
+      total_population
+    ),
+
+    `15 miles` = format_population_n_pct(
+      sum(
+        total_estimate[
+          is.finite(value) &
+            value > 15 &
+            is.finite(total_estimate) &
+            total_estimate > 0
+        ],
+        na.rm = TRUE
+      ),
+      total_population
+    ),
+
+    .groups = "drop"
+  )
+
+
+pw_centroid_population_summary.df %>%
+  gt::gt() %>%
+  gt::cols_label(
+    total_population = "Population"
+  ) %>%
+  gt::fmt_number(
+    columns = total_population,
+    decimals = 0,
+    use_seps = TRUE
+  )
+```

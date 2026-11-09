@@ -72,55 +72,13 @@ con <- DBI::dbConnect(
 DBI::dbExecute(con, "DROP VIEW IF EXISTS admin.v_pharmacy_year_points;")
 DBI::dbExecute(con, "DROP TABLE IF EXISTS admin.pharmacy_locations;")
 
-# Overwrite raw.pharmacy_year with R-inferred column types
+# Overwrite raw.pharmacy_year
 DBI::dbWriteTable(
   con,
   name = DBI::Id(schema = "raw", table = "pharmacy_year"),
   value = pharmacyYear.df,
   overwrite = TRUE,
   row.names = FALSE
-)
-
-# Create one-row-per-addresskey PostGIS point table
-DBI::dbExecute(
-  con,
-  "
-  CREATE TABLE admin.pharmacy_locations AS
-  SELECT DISTINCT ON (addresskey)
-    addresskey,
-    longitude,
-    latitude,
-    ST_SetSRID(
-      ST_MakePoint(longitude, latitude),
-      4326
-    )::geometry(Point, 4326) AS geom
-  FROM raw.pharmacy_year
-  WHERE addresskey IS NOT NULL
-    AND addresskey <> ''
-    AND longitude IS NOT NULL
-    AND latitude IS NOT NULL
-  ORDER BY addresskey, year DESC NULLS LAST;
-  "
-)
-
-# Add primary key
-DBI::dbExecute(
-  con,
-  "
-  ALTER TABLE admin.pharmacy_locations
-  ADD CONSTRAINT pharmacy_locations_pkey
-  PRIMARY KEY (addresskey);
-  "
-)
-
-# Add spatial index
-DBI::dbExecute(
-  con,
-  "
-  CREATE INDEX pharmacy_locations_geom_idx
-  ON admin.pharmacy_locations
-  USING GIST (geom);
-  "
 )
 
 # Add useful indexes to pharmacy-year table
@@ -157,7 +115,7 @@ DBI::dbExecute(
     py.*,
     loc.geom
   FROM raw.pharmacy_year py
-  LEFT JOIN admin.pharmacy_locations loc
+  LEFT JOIN ref.pharmacy_locations loc
     ON py.addresskey = loc.addresskey;
   "
 )

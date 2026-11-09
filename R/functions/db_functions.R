@@ -13,6 +13,21 @@ set_maindb_conn <- function() {
 
 }
 
+set_conn <- function(db_name = "postgres") {
+  require(DBI)
+  require(RPostgres)
+  
+  DBI::dbConnect(
+    RPostgres::Postgres(),
+    host = "localhost",
+    port = 5433,
+    dbname = db_name,
+    user = Sys.getenv("POSTGRES_USER"),
+    password = Sys.getenv("POSTGRES_PW")
+  )
+
+}
+
 
 start_ssh_tunnel <- function() {
   ssh_pw <- Sys.getenv("CONTABO_PW")

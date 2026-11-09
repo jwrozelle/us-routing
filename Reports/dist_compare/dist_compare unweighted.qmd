@@ -1,0 +1,7719 @@
+---
+title: "Distance Methods Comparison"
+format:
+  html:
+    toc: true
+    toc-location: left
+    toc-depth: 4
+    toc-title: "Contents"
+    embed-resources: true
+---
+
+## Executive Summary
+
+### Main content
+
+This document is an overview of different urbanicity approaches based on our data. The [first section](#og-percentiles) offers an overview existing urbanization categories and their distance measurements (in miles or minutes) at different percentiles. 
+
+Next, I show the [analysis](#cluster-analysis) I performed to define urbanization. The basic approach is to create three groups from tract types (type is defined as the combination of a: secondary RUCA code and b: Population density group) that are mostly similar within the group in terms of their distance to the nearest pharmacy and count of pharmacies in 15 minutes driving distance.
+
+There are four approaches: 2 distance measures and 2 population density categories. First measuring distance with [time to nearest pharmacy](#time-y) or with [road network distance](#networkmiles-y) to nearest pharmacy, and within that setting the middle population density category as 1000 -- 3000 or 1000 -- 4000. The group assignment is basically the same between when clustering against the [time to nearest pharmacy](#time-y) or with [road network distance](#networkmiles-y) versions, though it groups seem slightly more successful at capturing variance in road network distance.
+
+The main decision is whether to use 1000--3000 ppsm for suburban, or 1000 -- 5000 ppsm. I first chose the 1000 -- 3000 because it has a very [slightly higher psuedo R^2^](#comparison-table_v2), but the differences in variance explained are negligible, so a reasonable person could choose either.
+
+Perhaps a better way of choosing would be to examine the population distribution that is assigned to Urban, Rural, Suburban. Note that the [1000 -- 3000 version](#pop-breakdown-1000-3000_v2) puts approximately the same proportion of people in Urban and Suburban, while the [1000 -- 5000 version](#pop-breakdown-1000-5000_v2) moves some people from Urban to Suburban, such that the Suburban category is the largest.
+
+Finally, I compare the distance at percentiles for the new urbanization categories (both using [1000 -- 3000](#v1000to3000_percentiles) and [1000 -- 5000](#v1000to5000_percentiles)), and the proportion that would be shortage areas at different cut points for the different distance / time metrics (again for the [1000 -- 3000](#v1000to3000_distanceCuts) and the [1000 -- 5000](#v1000to5000_distanceCuts)).
+
+### Additional requested content
+In addition to the content and analysis described above - I have conducted additional analysis.
+
+#### Core Based Statistical Areas (CBSA)
+CBSAs are available at the county-level. I categorized tracts based on their CBSA membership into 3 groups:
+
+- **Metro Central:** Tracts in counties labeled "Metropolitan Statistical Area" *and* categorized as "Central"
+- **Other Metro or Micro:** Tracts in counties labeled "Metropolitan Statistical Area" / Outlying or "Micropolitan Statistical Area" Outlying *or* Central.
+- **Not CBSA:** Tracts in counties that are not labeled.
+
+After restricting to [central]{.underline} metropolitan areas as "urban", outlying metropolitan areas, and all micropolitan areas as "suburban", and everything else "rural"; [nearly 80% of the population in "urban" category](#cbsa-population-breakdown).
+
+Because these are at the county-level, they more useful for spatial location (i.e., which CBSA an individual is in) than for urban--rural categorization.  RUCA codes are generated with a very similar approach, and borrow the vocabulary from CBSAs, but at the tract level - and appear to do a better job of distinguishing the characteristics of a particular place. More information on the relationship between RUCA and CBSAs is available [here](https://www.ers.usda.gov/data-products/rural-urban-commuting-area-codes/documentation).
+
+Percentiles for CBSAs are located [here](#cbsa-percentiles), cutoffs for the percentage that do not have a pharmacy within a given distance or time fore each measure are in the tables [here](#cbsa-cutoffs).
+
+#### Grouping Urban / Rural / Suburban with count of pharmacies in *10 miles* road network distance
+Last week, I performed a more comprehensive routing of tract population weighted centroids to nearby pharmacies. This data better supports an analysis of road network distance up to 10 miles.
+
+I re-calibrated groupings (urban, suburban, rural) based on how well population density category * Secondary RUCA explained the number of pharmacies in 10 miles road-network distance, and the road-network distance to the nearest pharmacy. [Results are below](#network-miles-count).
+
+The only difference in categorization result between this approach and the previous analysis that used count within *time* is that RUCA code 10 with a population per square mile > 3000 is categorized as suburban. This may be a more a shortcoming of my preliminary analysis using isochrones to find pharmacies within 15 minutes than a real underlying difference, and it's possible that using the updated data distance matrix, the resulting category would be the same. The Population breakdown is nearly identical between [this](#pop-breakdown-1000-3000_vNetMiles) and the [previous analysis](#pop-breakdown-1000-3000_v2).
+
+[Psuedo $R^2$ is slightly worse](#goodness_vNetMiles) using the count in network distance approach, compared to the [Psuedo $R^2$ using the time-based threshold](#comparison-table_v2). This means that these tracts within the three groups are more similar to one-another in terms of the count of pharmacies in 15 minutes travel-time compared to distance in 10 miles.
+
+#### Comparison of population-weighted distance approaches
+
+Finally, for Illinois, I have compared two approaches for population-weighted distance - with road network data. By routing the minimum distance to nearest pharmacy for each Census Block Group in IL, I was able to calculate a population weighted average census-block group distance to nearest pharmacy at the tract level. This is similar to the approach we use for the pharmacy shortage tool and the PSA dashboard.
+
+I compare this approach to a more simple distance from the tract population-weighted centroid across three measures: Geodesic distance, road network distance in miles, travel time in minutes. Summaries and a more detailed discussion is in the [Comparing population-weighting approaches](#weighting_approach) section.
+
+<!-- ## Setup
+### Load Environment -->
+
+```{r}
+#| label: load_environment
+#| include: FALSE
+#| echo: false
+
+library(data.table)
+library(dplyr)
+library(DBI)
+library(RPostgres)
+library(keyring)
+
+
+# read in the .Renv
+readRenviron(file.path("/data", "projects", "pharmacy-osrm", ".Renviron"))
+
+# Paths
+scratch_dir <- Sys.getenv("SCRATCH_DIR")
+repo_dir <- Sys.getenv("REPO_DIR")
+geo_directory <- file.path(scratch_dir, "Data", "Geo", "USA")
+network_dir <- file.path(geo_directory, "network_distances")
+old_repoData <- file.path(scratch_dir, "Data", "repoData", "medicareDStructuralRacism")
+
+
+# environment variables
+years <- 2024
+names(years) <- paste0("y", years)
+
+# Configure DB connection
+source(file.path(repo_dir, "R", "functions", "db_functions.R"))
+tunnel_pid <- start_ssh_tunnel()
+con <- set_maindb_conn()
+
+# color scheme
+urbanicity_colors <- c(
+  "1 — Urban" = "#F8766D",
+  "2 — Suburban" = "#00ba73",
+  "3 — Rural" = "#619CFF"
+)
+
+```
+
+<!-- ### Pull Data -->
+```{r}
+#| label: pull_data
+#| echo: FALSE
+
+# dbListFields(
+#   con,
+#   name = DBI::Id(schema = "raw", table = "pharmacy_year")
+# )
+
+# RUCA info
+tract_ruca.df <- DBI::dbGetQuery(con, "SELECT tract_fips20, primary_ruca, secondary_ruca, primary_4lvl, secondary_5lvl_30pct FROM raw.tract_23_ruca")
+
+# tract attributes
+tract_attributes.df <- DBI::dbGetQuery(
+  con,
+  '
+  SELECT
+    "GEOID",
+    dev_class,
+    "popDens_sqmi",
+    "hhVehicle_pct",
+    "total_estimate"
+  FROM admin.tract_attributes_acs5_18to22
+  '
+)
+
+## Distance ####
+
+### Driving ####
+tract_nPhar_drive_dist.df <- DBI::dbGetQuery(
+  con,
+  "
+  WITH pharmacy2024_addresses AS (
+    SELECT DISTINCT
+      addresskey
+    FROM raw.pharmacy_year
+    WHERE year = 2024
+      AND addresskey IS NOT NULL
+  ),
+  ranked AS (
+    SELECT
+      r.tract_geoid,
+      r.addresskey,
+      r.distance_driving_meters / 1609.344
+        AS distance_driving_miles,
+      RANK() OVER (
+        PARTITION BY r.tract_geoid
+        ORDER BY r.distance_driving_meters
+      ) AS distance_rank
+    FROM admin.tract_eac_pharm20_osrm_drive AS r
+    INNER JOIN pharmacy2024_addresses AS p
+      ON r.addresskey = p.addresskey
+    WHERE r.distance_driving_meters IS NOT NULL
+  )
+  SELECT
+    tract_geoid AS \"GEOID\",
+    addresskey,
+    distance_driving_miles
+  FROM ranked
+  WHERE distance_rank = 1;
+  "
+)
+
+
+### Foot ####
+tract_nPhar_foot_dist.df <- DBI::dbGetQuery(
+  con,
+  "
+  WITH pharmacy2024_addresses AS (
+    SELECT DISTINCT
+      addresskey
+    FROM raw.pharmacy_year
+    WHERE year = 2024
+      AND addresskey IS NOT NULL
+  ),
+  ranked AS (
+    SELECT
+      r.tract_geoid,
+      r.addresskey,
+      r.distance_walking_meters / 1609.344
+        AS distance_walking_miles,
+      RANK() OVER (
+        PARTITION BY r.tract_geoid
+        ORDER BY r.distance_walking_meters
+      ) AS distance_rank
+    FROM admin.tract_eac_pharm20_osrm_foot AS r
+    INNER JOIN pharmacy2024_addresses AS p
+      ON r.addresskey = p.addresskey
+    WHERE r.distance_walking_meters IS NOT NULL
+  )
+  SELECT
+    tract_geoid AS \"GEOID\",
+    addresskey,
+    distance_walking_miles
+  FROM ranked
+  WHERE distance_rank = 1;
+  "
+)
+
+
+## Time ####
+
+### Driving ####
+tract_nPhar_drive_time.df <- DBI::dbGetQuery(
+  con,
+  "
+  WITH pharmacy2024_addresses AS (
+    SELECT DISTINCT
+      addresskey
+    FROM raw.pharmacy_year
+    WHERE year = 2024
+      AND addresskey IS NOT NULL
+  ),
+  ranked AS (
+    SELECT
+      r.tract_geoid,
+      r.addresskey,
+      r.time_driving_min,
+      RANK() OVER (
+        PARTITION BY r.tract_geoid
+        ORDER BY r.time_driving_min
+      ) AS time_rank
+    FROM admin.tract_eac_pharm20_osrm_drive AS r
+    INNER JOIN pharmacy2024_addresses AS p
+      ON r.addresskey = p.addresskey
+    WHERE r.time_driving_min IS NOT NULL
+  )
+  SELECT
+    tract_geoid AS \"GEOID\",
+    addresskey,
+    time_driving_min
+  FROM ranked
+  WHERE time_rank = 1;
+  "
+)
+
+
+### Foot ####
+tract_nPhar_foot_time.df <- DBI::dbGetQuery(
+  con,
+  "
+  WITH pharmacy2024_addresses AS (
+    SELECT DISTINCT
+      addresskey
+    FROM raw.pharmacy_year
+    WHERE year = 2024
+      AND addresskey IS NOT NULL
+  ),
+  ranked AS (
+    SELECT
+      r.tract_geoid,
+      r.addresskey,
+      r.time_walking_min,
+      RANK() OVER (
+        PARTITION BY r.tract_geoid
+        ORDER BY r.time_walking_min
+      ) AS time_rank
+    FROM admin.tract_eac_pharm20_osrm_foot AS r
+    INNER JOIN pharmacy2024_addresses AS p
+      ON r.addresskey = p.addresskey
+    WHERE r.time_walking_min IS NOT NULL
+  )
+  SELECT
+    tract_geoid AS \"GEOID\",
+    addresskey,
+    time_walking_min
+  FROM ranked
+  WHERE time_rank = 1;
+  "
+)
+
+
+# Pharmacies that are open in 2024
+#
+# Keep this object for the subsequent R joins that attach NCPDPIDs and resolve
+# exact distance/time ties by numeric NCPDPID.
+pharmacy2024.df <- DBI::dbGetQuery(
+  con,
+  "
+  SELECT
+    ncpdpid,
+    addresskey
+  FROM raw.pharmacy_year
+  WHERE year = 2024;
+  "
+)
+
+# Straight-line distance from the tract population-weighted centroid
+# to the nearest pharmacy open in 2024
+tract_nPhar_popCentroid.df <- DBI::dbGetQuery(
+  con,
+  "
+  SELECT
+    tract_geoid AS \"GEOID\",
+    distance_miles AS \"minDist_popCentroid_miles\",
+    ncpdpid AS \"NCPDPID_popCentroid_miles\"
+  FROM analysis.tract_2020_nearest_pharmacy_by_year
+  WHERE year = 2024;
+  "
+)
+
+# Pharmacies that are open in 2024
+pharmacy2024.df <- DBI::dbGetQuery(con, "SELECT ncpdpid, addresskey FROM raw.pharmacy_year WHERE year = 2024")
+
+# population-weighted distance to nearest pharmacy (`pharmDist_popWeight_2024`)
+tract_2020_pharShortage_pc.dt <- readRDS(file.path(old_repoData, "tract", "tract_2020_pharShortageYears_pc.rds"))
+
+# pharmacies in 15 minutes from tract centroid
+tract20_pharm_in_15_count.df <- DBI::dbGetQuery(
+  con,
+  "Select tract_geoid20, pharmacy_count_15min
+  FROM analysis.tract20_pharm_count15_drive 
+  WHERE year = 2024
+  "
+)
+
+# Core-based statistical areas
+# (from https://www.census.gov/geographies/reference-files/time-series/demo/metro-micro/delineation-files.html)
+
+cbsa_23.df <- openxlsx::read.xlsx(file.path(geo_directory, "cbsa", "list1_2023.xlsx"), rows = 3:1918)
+
+# names(cbsa_23.df)
+# nrow(cbsa_23.df)
+
+
+# tract_pharmacy info
+tractPharm_in60mins.dt <- data.table::fread(
+  file.path(geo_directory, "network_distances", "tract_pharmacies_within60_or_nearest20_driving", "tract_pharmacies_within60_or_nearest20_driving.csv"),
+  colClasses = list(
+    character = c("tract_geoid20", "addresskey")
+  )
+)
+
+tract_lvl_dist.dt <- tractPharm_in60mins.dt[
+  ,
+  .(
+    min_drive_dist_miles = min(distance_driving_meters / 1609.34, na.rm = TRUE),
+    min_drive_time_mins = min(time_driving_min, na.rm = TRUE),
+    count_in_0p5mi_drive = sum(distance_driving_meters < (0.5 * 1609.34), na.rm = TRUE),
+    count_in_1mi_drive = sum(distance_driving_meters < (1 * 1609.34), na.rm = TRUE),
+    count_in_2mi_drive = sum(distance_driving_meters < (2 * 1609.34), na.rm = TRUE),
+    count_in_4mi_drive = sum(distance_driving_meters < (4 * 1609.34), na.rm = TRUE),
+    count_in_5mi_drive = sum(distance_driving_meters < (5 * 1609.34), na.rm = TRUE),
+    count_in_10mi_drive = sum(distance_driving_meters < (10 * 1609.34), na.rm = TRUE),
+    count_in_12mi_drive = sum(distance_driving_meters < (12 * 1609.34), na.rm = TRUE)
+  ),
+  by = tract_geoid20
+]
+
+rm(tractPharm_in60mins.dt)
+
+
+```
+
+
+<!-- ## Process data
+### get tract-level minimums -->
+```{r}
+#| label: get-tract-minimums
+#| echo: FALSE
+#| message: false
+#| warning: false
+
+## Distance ####
+
+### Driving ####
+tract_nPhar_drive_dist.df <- tract_nPhar_drive_dist.df %>%
+  left_join(
+    pharmacy2024.df,
+    by = "addresskey"
+  ) %>%
+  arrange(
+    GEOID,
+    distance_driving_miles,
+    as.numeric(ncpdpid)
+  ) %>%
+  distinct(
+    GEOID,
+    .keep_all = TRUE
+  ) %>%
+  transmute(
+    GEOID,
+    minDist_drive_miles = distance_driving_miles,
+    NCPDPID_drive_miles = ncpdpid
+  )
+
+
+### Foot ####
+tract_nPhar_foot_dist.df <- tract_nPhar_foot_dist.df %>%
+  left_join(
+    pharmacy2024.df,
+    by = "addresskey"
+  ) %>%
+  arrange(
+    GEOID,
+    distance_walking_miles,
+    as.numeric(ncpdpid)
+  ) %>%
+  distinct(
+    GEOID,
+    .keep_all = TRUE
+  ) %>%
+  transmute(
+    GEOID,
+    minDist_foot_miles = distance_walking_miles,
+    NCPDPID_foot_miles = ncpdpid
+  )
+
+
+## Time ####
+
+### Driving ####
+tract_nPhar_drive_time.df <- tract_nPhar_drive_time.df %>%
+  left_join(
+    pharmacy2024.df,
+    by = "addresskey"
+  ) %>%
+  arrange(
+    GEOID,
+    time_driving_min,
+    as.numeric(ncpdpid)
+  ) %>%
+  distinct(
+    GEOID,
+    .keep_all = TRUE
+  ) %>%
+  transmute(
+    GEOID,
+    minDist_drive_min = time_driving_min,
+    NCPDPID_drive_min = ncpdpid
+  )
+
+
+### Foot ####
+tract_nPhar_foot_time.df <- tract_nPhar_foot_time.df %>%
+  left_join(
+    pharmacy2024.df,
+    by = "addresskey"
+  ) %>%
+  arrange(
+    GEOID,
+    time_walking_min,
+    as.numeric(ncpdpid)
+  ) %>%
+  distinct(
+    GEOID,
+    .keep_all = TRUE
+  ) %>%
+  transmute(
+    GEOID,
+    minDist_foot_min = time_walking_min,
+    NCPDPID_foot_min = ncpdpid
+  )
+```
+
+```{r}
+#| label: 2020to2022_geography
+#| echo: false
+#| message: false
+#| warning: false
+
+## 2020 to 2022 geographies ####
+tract_attributes.df$county_geoid20 <- substr(tract_attributes.df$GEOID, 1, 5)
+
+tract20to22_cw.dt <- data.table::fread(
+  "https://raw.githubusercontent.com/jwrozelle/2022-tract-crosswalk/refs/heads/main/2022tractcrosswalk.csv",
+  colClasses = list(
+    character = c(
+      "tract_fips_2020",
+      "Tract_fips_2022",
+      "tract_name",
+      "town_fips_2020",
+      "town_fips_2022",
+      "county_fips_2020",
+      "ce_fips_2022",
+      "school_district_code",
+      "zip5_tract2020",
+      "PUMA2020code"
+      )
+  ))
+
+# head(tract20to22_cw.dt)
+# nrow(tract20to22_cw.dt)
+# names(tract_compare.df)
+
+tract_attributes.df <- merge(
+  tract_attributes.df, tract20to22_cw.dt[,c("tract_fips_2020","Tract_fips_2022","county_fips_2020")],
+  by.x = "GEOID", by.y = "tract_fips_2020",
+  all.x = T, all.y = F
+)
+
+# create 2022 geoids for all tracts
+tract_attributes.df$tract_geoid22 <- ifelse(
+  !is.na(tract_attributes.df$Tract_fips_2022),
+  tract_attributes.df$Tract_fips_2022,
+  tract_attributes.df$GEOID
+)
+tract_attributes.df$Tract_fips_2022 <- NULL
+
+# Get 2022 county geoids
+tract_attributes.df$county_geoid22 <- substr(tract_attributes.df$tract_geoid22, 1, 5)
+
+## CBSA clean ####
+### County GEOID ####
+cbsa_23.df$county_geoid23 <- paste0(cbsa_23.df$FIPS.State.Code, cbsa_23.df$FIPS.County.Code)
+
+### Get categories we're interested in ####
+cbsa_23.df$mmsa_category <- cbsa_23.df$`Metropolitan/Micropolitan.Statistical.Area`
+cbsa_23.df$`Metropolitan/Micropolitan.Statistical.Area` <- NULL
+cbsa_23.df$central <- ifelse(
+  cbsa_23.df$`Central/Outlying.County` %in% c("Central"),
+  1,
+  ifelse(
+    cbsa_23.df$`Central/Outlying.County` %in% c("Outlying"),
+    0, NA
+    )
+)
+# table(is.na(cbsa_23.df$central))
+
+
+
+```
+
+<!-- ### Merging it all together -->
+```{r}
+#| label: merge-datasets
+#| echo: FALSE
+
+# Get all unique geoids across datasets
+tract_geoids.vec <- unique(c(
+  tract_ruca.df$tract_fips20,
+  tract_attributes.df$GEOID,
+  tract_nPhar_popCentroid.df$GEOID,
+  tract_nPhar_drive_dist.df$GEOID,
+  tract_nPhar_foot_dist.df$GEOID,
+  tract_2020_pharShortage_pc.dt$GEOID
+))
+
+tract_compare.df <- data.frame(GEOID = tract_geoids.vec) %>%
+  left_join(tract_ruca.df, by = c("GEOID" = "tract_fips20")) %>%
+  left_join(tract_attributes.df, by = "GEOID") %>%
+  left_join(tract_lvl_dist.dt, by = c("GEOID" = "tract_geoid20")) %>%
+  left_join(tract_nPhar_popCentroid.df, by = "GEOID") %>%
+  left_join(tract_nPhar_drive_dist.df, by = "GEOID") %>%
+  left_join(tract_nPhar_foot_dist.df, by = "GEOID") %>%
+  left_join(tract_nPhar_drive_time.df, by = "GEOID") %>%
+  left_join(tract_nPhar_foot_time.df, by = "GEOID") %>%
+  left_join(tract20_pharm_in_15_count.df, by = c("GEOID" = "tract_geoid20")) %>%
+  left_join(
+    tract_2020_pharShortage_pc.dt %>% select(GEOID, pharmDist_popWeight_2024),
+    by = "GEOID"
+  )
+
+# names(tract_compare.df)
+# names(cbsa_23.df)
+
+# merge in new county-level definitions
+# head(tract_compare.df$county_geoid22)
+# View(cbsa_23.df)
+tract_compare.df <- merge(
+  tract_compare.df, cbsa_23.df[,c("county_geoid23", "mmsa_category", "central")],
+  by.x = "county_geoid22", by.y = "county_geoid23",
+  all.x = T, all.y = F
+)
+
+```
+
+
+<!-- ### Prep metrics -->
+
+```{r}
+#| label: prepare-metrics
+#| echo: FALSE
+
+library(tidyr)
+
+metric_order <- c(
+  "pharmDist_popWeight_2024",
+  "minDist_popCentroid_miles",
+  "minDist_drive_miles",
+  "minDist_foot_miles",
+  "minDist_drive_min",
+  "minDist_foot_min"
+)
+
+metric_labels <- c(
+  pharmDist_popWeight_2024 =
+    "PW miles (PSA paper)",
+  minDist_popCentroid_miles =
+    "PW centroid miles",
+  minDist_drive_miles =
+    "Minimum driving miles",
+  minDist_foot_miles =
+    "Minimum walking miles",
+  minDist_drive_min =
+    "Minimum driving minutes",
+  minDist_foot_min =
+    "Minimum walking minutes"
+)
+
+primary_ruca_labels <- c(
+  `1` = "1 — Metropolitan core",
+  `2` = "2 — Metropolitan high commuting",
+  `3` = "3 — Metropolitan low commuting",
+  `4` = "4 — Micropolitan core",
+  `5` = "5 — Micropolitan high commuting",
+  `6` = "6 — Micropolitan low commuting",
+  `7` = "7 — Small town core",
+  `8` = "8 — Small town high commuting",
+  `9` = "9 — Small town low commuting",
+  `10` = "10 — Rural",
+  `99` = "99 — Not coded"
+)
+
+secondary_density_labels <- c(
+  # 1 -- Metropolitan Core
+  "1.0: PD <1000",
+  "1.0: PD 1000–3000",
+  "1.0: PD >3000–5000",
+  "1.0: PD ≥5,000",
+  "1.1: PD <1000",
+  "1.1: PD 1000–3000",
+  "1.1: PD >3000–5000",
+  "1.1: PD ≥5,000",
+  # 2 -- Metropolitan high-commuting
+  "2.0: PD <1000",
+  "2.0: PD 1000–3000",
+  "2.0: PD >3000–5000",
+  "2.0: PD ≥5,000",
+  "2.1: PD <1000",
+  "2.1: PD 1000–3000",
+  "2.1: PD >3000–5000",
+  "2.1: PD ≥5,000",
+  # 3 -- Metropolitan low-commuting
+  "3.0: PD <1000",
+  "3.0: PD 1000–3000",
+  "3.0: PD >3000–5000",
+  "3.0: PD ≥5,000",
+  # 4 -- Micropolitan Core
+  "4.0: PD <1000",
+  "4.0: PD 1000–3000",
+  "4.0: PD >3000–5000",
+  "4.0: PD ≥5,000",
+  "4.1: PD <1000",
+  "4.1: PD 1000–3000",
+  "4.1: PD >3000–5000",
+  "4.1: PD ≥5,000",
+  # 5 -- Micropolitan high commuting
+  "5.0: PD <1000",
+  "5.0: PD 1000–3000",
+  "5.0: PD >3000–5000",
+  "5.0: PD ≥5,000",
+  "5.1: PD <1000",
+  "5.1: PD 1000–3000",
+  "5.1: PD >3000–5000",
+  "5.1: PD ≥5,000",
+  # 6 -- Micropolitan low-commuting
+  "6.0: PD <1000",
+  "6.0: PD 1000–3000",
+  "6.0: PD >3000–5000",
+  "6.0: PD ≥5,000",
+  # 7 -- Small town core
+  "7.0: PD <1000",
+  "7.0: PD 1000–3000",
+  "7.0: PD >3000–5000",
+  "7.0: PD ≥5,000",
+  "7.1: PD <1000",
+  "7.1: PD 1000–3000",
+  "7.1: PD >3000–5000",
+  "7.1: PD ≥5,000",
+  "7.2: PD <1000",
+  "7.2: PD 1000–3000",
+  "7.2: PD >3000–5000",
+  "7.2: PD ≥5,000",
+  # 8 -- Small town high-commuting
+  "8.0: PD <1000",
+  "8.0: PD 1000–3000",
+  "8.0: PD >3000–5000",
+  "8.0: PD ≥5,000",
+  "8.1: PD <1000",
+  "8.1: PD 1000–3000",
+  "8.1: PD >3000–5000",
+  "8.1: PD ≥5,000",
+  "8.2: PD <1000",
+  "8.2: PD 1000–3000",
+  "8.2: PD >3000–5000",
+  "8.2: PD ≥5,000",
+  # 9 Small town low-commuting
+  "9.0: PD <1000",
+  "9.0: PD 1000–3000",
+  "9.0: PD >3000–5000",
+  "9.0: PD ≥5,000",
+  # 10 Rural area
+  "10.0: PD <1000",
+  "10.0: PD 1000–3000",
+  "10.0: PD >3000–5000",
+  "10.0: PD ≥5,000",
+  "10.1: PD <1000",
+  "10.1: PD 1000–3000",
+  "10.1: PD >3000–5000",
+  "10.1: PD ≥5,000",
+  "10.2: PD <1000",
+  "10.2: PD 1000–3000",
+  "10.2: PD >3000–5000",
+  "10.2: PD ≥5,000",
+  "10.3: PD <1000",
+  "10.3: PD 1000–3000",
+  "10.3: PD >3000–5000",
+  "10.3: PD ≥5,000"
+)
+
+# table(tract_compare.df$mmsa_category, useNA = "ifany")
+# CBSA urbanicity
+tract_compare.df$cbsa_urban <- 3
+tract_compare.df$cbsa_urban <- ifelse(
+  !is.na(tract_compare.df$mmsa_category),
+  2,
+  tract_compare.df$cbsa_urban
+)
+tract_compare.df$cbsa_urban <- ifelse(
+  tract_compare.df$mmsa_category %in% "Metropolitan Statistical Area" & tract_compare.df$central %in% 1,
+  1,
+  tract_compare.df$cbsa_urban 
+)
+
+# table(tract_compare.df$cbsa_urban, useNA = "ifany")
+
+tract_metrics_long.df <- tract_compare.df %>%
+  mutate(
+    dev_class = factor(
+      tolower(as.character(dev_class)),
+      levels = c(
+        "urban",
+        "suburban",
+        "rural"
+      ),
+      labels = c(
+        "Urban",
+        "Suburban",
+        "Rural"
+      )
+    ),
+    primary_ruca = factor(
+      as.character(primary_ruca),
+      levels = names(primary_ruca_labels),
+      labels = unname(primary_ruca_labels)
+    ),
+    secondary_ruca = secondary_ruca,
+    popDens_4lvl = case_when(
+      popDens_sqmi < 1000 ~ "<1000",
+      popDens_sqmi >= 1000 & popDens_sqmi <= 3000 ~ "1000–3000",
+      popDens_sqmi >3000 & popDens_sqmi < 5000 ~ ">3000–5000",
+      popDens_sqmi >= 5000 ~ "≥5,000",
+      TRUE ~ NA_character_
+    ),
+    secondary_density = factor(
+      paste0(secondary_ruca, ": PD ", popDens_4lvl),
+      # sort by secondary RUCA code, then by population density category
+      levels = secondary_density_labels
+    ),
+    cbsa_urban = factor(
+      cbsa_urban,
+      levels = c(
+        1,2,3
+      ),
+      labels = c(
+        "Metro Central",
+        "Other Metro or Micro",
+        "Not CBSA"
+      )
+      
+    )
+
+  ) %>%
+  pivot_longer(
+    cols = all_of(metric_order),
+    names_to = "metric_id",
+    values_to = "value"
+  ) %>%
+  mutate(
+    metric = factor(
+      metric_id,
+      levels = metric_order,
+      labels = unname(metric_labels)
+    )
+  )
+```
+
+<!-- ## outputs
+### Summary table function -->
+
+```{r}
+#| label: summary-functions
+#| echo: false
+
+safe_stat <- function(x, fn, ...) {
+  x <- x[is.finite(x)]
+
+  if (length(x) == 0) {
+    return(NA_real_)
+  }
+
+  as.numeric(fn(x, ...))
+}
+
+summarize_metrics <- function(
+  data,
+  group_vars = character()
+) {
+  data %>%
+    group_by(
+      across(
+        all_of(c(group_vars, "metric"))
+      )
+    ) %>%
+    summarise(
+      N = sum(is.finite(value)),
+      Missing = sum(!is.finite(value)),
+      Mean = safe_stat(
+        value,
+        mean
+      ),
+      Median = safe_stat(
+        value,
+        median
+      ),
+      SD = safe_stat(
+        value,
+        sd
+      ),
+      P5 = safe_stat(
+        value,
+        quantile,
+        probs = 0.05,
+        names = FALSE
+      ),
+      P10 = safe_stat(
+        value,
+        quantile,
+        probs = 0.10,
+        names = FALSE
+      ),
+      P25 = safe_stat(
+        value,
+        quantile,
+        probs = 0.25,
+        names = FALSE
+      ),
+      P50 = safe_stat(
+        value,
+        quantile,
+        probs = 0.50,
+        names = FALSE
+      ),
+      P75 = safe_stat(
+        value,
+        quantile,
+        probs = 0.75,
+        names = FALSE
+      ),
+      P90 = safe_stat(
+        value,
+        quantile,
+        probs = 0.90,
+        names = FALSE
+      ),
+      P95 = safe_stat(
+        value,
+        quantile,
+        probs = 0.95,
+        names = FALSE
+      ),
+      .groups = "drop"
+    )
+}
+
+make_metric_table <- function(
+  summary_data,
+  title,
+  group_col = NULL,
+  row_col = "metric"
+) {
+  if (is.null(group_col)) {
+    output_table <- summary_data %>%
+      gt(
+        rowname_col = row_col
+      )
+  } else {
+    output_table <- summary_data %>%
+      arrange(
+        .data[[group_col]],
+        .data[[row_col]]
+      ) %>%
+      gt(
+        groupname_col = group_col,
+        rowname_col = row_col
+      )
+  }
+
+  output_table %>%
+    tab_header(
+      title = title
+    ) %>%
+    cols_label(
+      N = "N",
+      Missing = "Missing",
+      Mean = "Mean",
+      Median = "Median",
+      SD = "SD",
+      P5 = "5th",
+      P10 = "10th",
+      P25 = "25th",
+      P50 = "50th",
+      P75 = "75th",
+      P90 = "90th",
+      P95 = "95th"
+    ) %>%
+    tab_spanner(
+      label = "Percentile",
+      columns = c(
+        P5,
+        P10,
+        P25,
+        P50,
+        P75,
+        P90,
+        P95
+      )
+    ) %>%
+    fmt_number(
+      columns = c(
+        N,
+        Missing
+      ),
+      decimals = 0,
+      use_seps = TRUE
+    ) %>%
+    fmt_number(
+      columns = c(
+        Mean,
+        Median,
+        SD,
+        P5,
+        P10,
+        P25,
+        P50,
+        P75,
+        P90,
+        P95
+      ),
+      decimals = 2,
+      use_seps = TRUE
+    ) %>%
+    cols_align(
+      align = "right",
+      columns = where(is.numeric)
+    ) %>%
+    tab_style(
+      style = cell_text(
+        whitespace = "nowrap"
+      ),
+      locations = cells_stub()
+    ) %>%
+    tab_style(
+      style = cell_text(
+        whitespace = "nowrap"
+      ),
+      locations = cells_row_groups()
+    ) %>%
+    opt_row_striping() %>%
+    tab_options(
+      table.width = pct(100),
+      table.layout = "auto",
+      table.font.size = px(12),
+      data_row.padding = px(4)
+    )
+}
+```
+
+```{r}
+#| label: cat_table_color_function
+#| include: false
+#| message: false
+#| warning: false
+
+make_ruca_density_table <- function(
+  results,
+  colors = urbanicity_colors
+) {
+
+  table_data.df <- results$analysis_data %>%
+    mutate(
+      secondary_ruca_code = sprintf(
+        "%.1f",
+        as.numeric(
+          as.character(secondary_ruca)
+        )
+      ),
+
+      density_group = case_when(
+        popDens_sqmi > 3000 ~ "high",
+        popDens_sqmi >= 1000 ~ "middle",
+        popDens_sqmi < 1000 ~ "low",
+        TRUE ~ NA_character_
+      )
+    ) %>%
+    filter(
+      !is.na(secondary_ruca_code),
+      secondary_ruca_code != "99.0",
+      !is.na(density_group)
+    ) %>%
+    left_join(
+      results$cell_profiles %>%
+        select(
+          secondary_density_cell,
+          cluster
+        ) %>%
+        distinct(),
+
+      by = "secondary_density_cell"
+    ) %>%
+    count(
+      secondary_ruca_code,
+      density_group,
+      cluster,
+      name = "n_tracts"
+    ) %>%
+    tidyr::pivot_wider(
+      names_from = density_group,
+      values_from = c(
+        n_tracts,
+        cluster
+      ),
+      names_glue = "{.value}_{density_group}",
+      values_fill = list(
+        n_tracts = 0L
+      )
+    ) %>%
+    arrange(
+      as.numeric(secondary_ruca_code)
+    )
+
+
+  output_table <- table_data.df %>%
+    select(
+      secondary_ruca_code,
+      n_tracts_high,
+      n_tracts_middle,
+      n_tracts_low,
+      cluster_high,
+      cluster_middle,
+      cluster_low
+    ) %>%
+    gt::gt(
+      rowname_col = "secondary_ruca_code"
+    ) %>%
+    gt::tab_header(
+      title =
+        "Secondary RUCA × population-density classification",
+
+      subtitle = paste(
+        "Values are numbers of census tracts;",
+        "colors indicate the assigned urbanicity category."
+      )
+    ) %>%
+    gt::tab_stubhead(
+      label = "Secondary RUCA"
+    ) %>%
+    gt::cols_label(
+      n_tracts_high = ">3,000 ppsm",
+      n_tracts_middle = "1,000–3,000 ppsm",
+      n_tracts_low = "<1,000 ppsm"
+    ) %>%
+    gt::cols_hide(
+      columns = tidyselect::starts_with("cluster_")
+    ) %>%
+    gt::fmt_number(
+      columns = tidyselect::starts_with("n_tracts_"),
+      decimals = 0,
+      use_seps = TRUE
+    ) %>%
+    gt::cols_align(
+      align = "center",
+      columns = tidyselect::starts_with("n_tracts_")
+    ) %>%
+    gt::tab_style(
+      style = gt::cell_text(
+        weight = "bold"
+      ),
+      locations = gt::cells_stub()
+    )
+
+
+  density_columns <- c(
+    high = "n_tracts_high",
+    middle = "n_tracts_middle",
+    low = "n_tracts_low"
+  )
+
+
+  for (density_group in names(density_columns)) {
+
+    count_column <- density_columns[[density_group]]
+
+    cluster_column <- paste0(
+      "cluster_",
+      density_group
+    )
+
+
+    for (cluster_name in names(colors)) {
+
+      rows_to_color <- which(
+        as.character(
+          table_data.df[[cluster_column]]
+        ) == cluster_name
+      )
+
+
+      if (length(rows_to_color) > 0) {
+
+        output_table <- output_table %>%
+          gt::tab_style(
+            style = list(
+              gt::cell_fill(
+                color = unname(
+                  colors[[cluster_name]]
+                )
+              ),
+
+              gt::cell_text(
+                color = "black",
+                weight = "bold"
+              )
+            ),
+
+            locations = gt::cells_body(
+              columns = tidyselect::all_of(
+                count_column
+              ),
+              rows = rows_to_color
+            )
+          )
+      }
+    }
+  }
+
+
+  output_table %>%
+    gt::tab_source_note(
+      source_note = gt::html(
+        paste0(
+          "<span style='background:",
+          colors[["1 — Urban"]],
+          "; padding:3px 10px; margin-right:8px;",
+          "font-weight:bold;'>Urban</span>",
+
+          "<span style='background:",
+          colors[["2 — Suburban"]],
+          "; padding:3px 10px; margin-right:8px;",
+          "font-weight:bold;'>Suburban</span>",
+
+          "<span style='background:",
+          colors[["3 — Rural"]],
+          "; padding:3px 10px;",
+          "font-weight:bold;'>Rural</span>"
+        )
+      )
+    ) %>%
+    gt::tab_options(
+      table.width = gt::pct(70),
+      table.layout = "fixed",
+      table.font.size = gt::px(11),
+      data_row.padding = gt::px(4)
+    )
+}
+
+```
+
+## Summaries of all metrics by existing urbanization (percentiles) {#og-percentiles}
+
+### Overall summary table
+
+```{r}
+#| label: tbl-overall-summary
+#| echo: FALSE
+
+library(gt)
+
+overall_summary.df <- tract_metrics_long.df %>%
+  summarize_metrics()
+
+make_metric_table(
+  summary_data = overall_summary.df,
+  title = "Overall distributions of pharmacy-distance metrics"
+)
+```
+
+
+### Summary table by population density (PSA Paper categories)
+
+```{r}
+#| label: tbl-dev-class-summary
+#| echo: FALSE
+
+dev_class_summary.df <- tract_metrics_long.df %>%
+  filter(
+    !is.na(dev_class)
+  ) %>%
+  summarize_metrics(
+    group_vars = "dev_class"
+  )
+
+make_metric_table(
+  summary_data = dev_class_summary.df,
+  title = "Pharmacy-distance metrics by development class",
+  group_col = "metric",
+  row_col = "dev_class"
+)
+```
+
+
+### Summary by RUCA codes
+
+#### RUCA code definitions
+
+| Code | Classification description |
+|:---|:---|
+| **1** | **Metropolitan core: primary flow is within an urban area of 50,000 or more people (metro UA)** |
+| 1.0 | No additional code |
+| 1.1 | Secondary flow is 30 percent to 50 percent to a larger UA |
+| **2** | **Metropolitan high commuting: primary flow is 30 percent or more to a metro UA** |
+| 2.0 | No additional code |
+| 2.1 | Secondary flow is 30 percent to 50 percent to a larger UA |
+| **3** | **Metropolitan low commuting: primary flow is 10 percent to 30 percent to a metro UA** |
+| 3.0 | No additional code |
+| **4** | **Micropolitan core: primary flow is within an urban area of 10,000 to 49,999 people (micro UA)** |
+| 4.0 | No additional code |
+| 4.1 | Secondary flow is 30 percent to 50 percent to a metro UA |
+| **5** | **Micropolitan high commuting: primary flow is 30 percent or more to a micro UA** |
+| 5.0 | No additional code |
+| 5.1 | Secondary flow is 30 percent to 50 percent to a metro UA |
+| **6** | **Micropolitan low commuting: primary flow is 10 percent to 30 percent to a micro UA** |
+| 6.0 | No additional code |
+| **7** | **Small town core: primary flow is within an urban area of up to 9,999 people (small town UA)** |
+| 7.0 | No additional code |
+| 7.1 | Secondary flow is 30 percent to 50 percent to a metro UA |
+| 7.2 | Secondary flow is 30 percent to 50 percent to a micro UA |
+| **8** | **Small town high commuting: primary flow is 30 percent or more to a small town UA** |
+| 8.0 | No additional code |
+| 8.1 | Secondary flow is 30 percent to 50 percent to a metro UA |
+| 8.2 | Secondary flow is 30 percent to 50 percent to a micro UA |
+| **9** | **Small town low commuting: primary flow is 10 percent to 30 percent to a small town UA** |
+| 9.0 | No additional code |
+| **10** | **Rural area: primary flow is to a tract outside an UA** |
+| 10.0 | No additional code |
+| 10.1 | Secondary flow is 30 percent to 50 percent to a metro UA |
+| 10.2 | Secondary flow is 30 percent to 50 percent to a micro UA |
+| 10.3 | Secondary flow is 30 percent to 50 percent to a small town UA |
+| **99** | Not coded: Census tract contains only water and has zero population |
+: {tbl-colwidths="[8,92]"}
+
+*UA = urban area; primary flow = largest commuting flow from a census tract; secondary flow = second-largest commuting flow from a census tract.*
+
+*Source: https://www.ers.usda.gov/data-products/rural-urban-commuting-area-codes/documentation*
+
+#### Primary RUCA code percentiles
+
+```{r}
+#| label: tbl-primaryruca-summary
+#| echo: FALSE
+
+ruca_summary.df <- tract_metrics_long.df %>%
+  filter(
+    !is.na(primary_ruca)
+  ) %>%
+  summarize_metrics(
+    group_vars = "primary_ruca"
+  )
+
+make_metric_table(
+  summary_data = ruca_summary.df,
+  title = "Pharmacy-distance metrics by primary RUCA code",
+  group_col = "metric",
+  row_col = "primary_ruca"
+)
+
+```
+
+#### Secondary RUCA codes
+
+```{r}
+#| label: tbl-secondaryruca-summary
+#| echo: FALSE
+
+ruca_summary.df <- tract_metrics_long.df %>%
+  filter(
+    !is.na(secondary_ruca)
+  ) %>%
+  summarize_metrics(
+    group_vars = "secondary_ruca"
+  )
+
+make_metric_table(
+  summary_data = ruca_summary.df,
+  title = "Pharmacy-distance metrics by secondary RUCA code",
+  group_col = "metric",
+  row_col = "secondary_ruca"
+)
+
+```
+
+
+### Core-based statistical areas {#cbsa-percentiles}
+
+```{r}
+#| label: tbl-cbsa-summary
+#| echo: FALSE
+
+# names(tract_metrics_long.df)
+
+cbsa_summary.df <- tract_metrics_long.df %>%
+  filter(
+    !is.na(cbsa_urban)
+  ) %>%
+  summarize_metrics(
+    group_vars = "cbsa_urban"
+  )
+
+make_metric_table(
+  summary_data = cbsa_summary.df,
+  title = "Pharmacy-distance metrics by CBSA-derived categories",
+  group_col = "metric",
+  row_col = "cbsa_urban"
+)
+
+```
+
+<!-- ### Overall histograms -->
+
+```{r}
+#| label: fig-overall-histograms
+#| include: FALSE
+#| eval: FALSE
+#| echo: FALSE
+#| fig-width: 10
+#| fig-height: 8
+#| fig-cap: "Overall distributions of pharmacy-distance metrics, truncated at each metric's 99.9th percentile."
+
+tract_metrics_long.df %>%
+  filter(is.finite(value)) %>%
+  group_by(metric) %>%
+  filter(
+    value <= quantile(
+      value,
+      probs = 0.999,
+      na.rm = TRUE,
+      names = FALSE
+    )
+  ) %>%
+  ungroup() %>%
+  ggplot(
+    aes(x = value)
+  ) +
+  geom_histogram(
+    bins = 40,
+    color = "white",
+    linewidth = 0.2
+  ) +
+  facet_wrap(
+    vars(metric),
+    scales = "free",
+    ncol = 2
+  ) +
+  labs(
+    x = NULL,
+    y = "Number of census tracts"
+  ) +
+  theme_minimal() +
+  theme(
+    panel.grid.minor = element_blank(),
+    strip.text = element_text(
+      face = "bold"
+    )
+  )
+```
+
+<!-- ### boxplot -->
+
+```{r}
+#| label: fig-dev-class-boxplots
+#| include: FALSE
+#| echo: FALSE
+#| eval: FALSE
+#| fig-width: 10
+#| fig-height: 8
+#| fig-cap: "Pharmacy-distance metrics by development class."
+
+tract_metrics_long.df %>%
+  filter(
+    !is.na(dev_class),
+    is.finite(value)
+  ) %>%
+  ggplot(
+    aes(
+      x = dev_class,
+      y = value
+    )
+  ) +
+  geom_boxplot(
+    outlier.shape = NA,
+    na.rm = TRUE
+  ) +
+  facet_wrap(
+    vars(metric),
+    scales = "free_y",
+    ncol = 2
+  ) +
+  labs(
+    x = NULL,
+    y = NULL,
+    caption = paste(
+      "Outlier points are suppressed.",
+      "Whiskers extend to 1.5 times the interquartile range."
+    )
+  ) +
+  theme_minimal() +
+  theme(
+    panel.grid.minor = element_blank(),
+    strip.text = element_text(
+      face = "bold"
+    )
+  )
+```
+
+
+
+## Analysis of urbanicity categories {#cluster-analysis}
+
+Census tracts were first grouped into predefined secondary RUCA–population-density cells, with sparse RUCA/density combinations collapsed. For each cell, I calculated the median driving time to the nearest pharmacy and the median number of pharmacies reachable within 15 minutes; these measures were log-transformed and standardized so that median distance to nearest pharmacy and the count of pharmacies in 15 minutes were used equally in weighing the groupings. I then used Ward’s hierarchical clustering, which progressively combines cells with the most similar pharmacy-access profiles while minimizing differences within the resulting groups, and cut the hierarchy into three categories.
+
+### Using *time* to nearest and count in 15 minutes {#time-y}
+
+#### 1000 -- 3000 Middle population density category
+
+```{r}
+#| label: analyze-density-1000-3000
+#| echo: false
+#| warning: false
+#| message: false
+
+### Population-weighted candidate urbanicity categories ####
+
+
+## Helper functions ####
+
+weighted_median <- function(
+  x,
+  weights
+) {
+  valid <- is.finite(x) &
+    is.finite(weights) &
+    weights > 0
+
+  x <- x[valid]
+  weights <- weights[valid]
+
+  if (length(x) == 0) {
+    return(NA_real_)
+  }
+
+  ordering <- order(x)
+
+  x <- x[ordering]
+  weights <- weights[ordering]
+
+  cumulative_weight <- cumsum(weights)
+
+  x[
+    which(
+      cumulative_weight >= sum(weights) / 2
+    )[1]
+  ]
+}
+
+
+weighted_mean_safe <- function(
+  x,
+  weights
+) {
+  valid <- is.finite(x) &
+    is.finite(weights) &
+    weights > 0
+
+  if (!any(valid)) {
+    return(NA_real_)
+  }
+
+  weighted.mean(
+    x[valid],
+    weights[valid]
+  )
+}
+
+
+weighted_sd <- function(
+  x,
+  weights
+) {
+  valid <- is.finite(x) &
+    is.finite(weights) &
+    weights > 0
+
+  x <- x[valid]
+  weights <- weights[valid]
+
+  if (length(x) < 2) {
+    return(NA_real_)
+  }
+
+  center <- weighted.mean(
+    x,
+    weights
+  )
+
+  sqrt(
+    sum(
+      weights * (x - center)^2
+    ) /
+      sum(weights)
+  )
+}
+
+
+weighted_robust_z <- function(
+  x,
+  weights
+) {
+  output <- rep(
+    NA_real_,
+    length(x)
+  )
+
+  valid <- is.finite(x) &
+    x >= 0 &
+    is.finite(weights) &
+    weights > 0
+
+  if (!any(valid)) {
+    return(output)
+  }
+
+  transformed <- log1p(
+    x[valid]
+  )
+
+  valid_weights <- weights[valid]
+
+  center <- weighted_median(
+    transformed,
+    valid_weights
+  )
+
+  spread <- 1.4826 * weighted_median(
+    abs(
+      transformed - center
+    ),
+    valid_weights
+  )
+
+  if (!is.finite(spread) || spread == 0) {
+    spread <- weighted_sd(
+      transformed,
+      valid_weights
+    )
+  }
+
+  if (!is.finite(spread) || spread == 0) {
+    output[valid] <- 0
+    return(output)
+  }
+
+  output[valid] <- (
+    transformed - center
+  ) / spread
+
+  output
+}
+
+
+weighted_r_squared <- function(
+  x,
+  group,
+  weights
+) {
+  valid <- is.finite(x) &
+    !is.na(group) &
+    is.finite(weights) &
+    weights > 0
+
+  x <- x[valid]
+  group <- droplevels(
+    factor(group[valid])
+  )
+  weights <- weights[valid]
+
+  overall_mean <- weighted.mean(
+    x,
+    weights
+  )
+
+  total_ss <- sum(
+    weights *
+      (x - overall_mean)^2
+  )
+
+  if (!is.finite(total_ss) || total_ss == 0) {
+    return(NA_real_)
+  }
+
+  fitted <- rep(
+    NA_real_,
+    length(x)
+  )
+
+  for (group_level in levels(group)) {
+    in_group <- group == group_level
+
+    fitted[in_group] <- weighted.mean(
+      x[in_group],
+      weights[in_group]
+    )
+  }
+
+  within_ss <- sum(
+    weights *
+      (x - fitted)^2
+  )
+
+  1 - within_ss / total_ss
+}
+
+
+weighted_multivariate_r_squared <- function(
+  x,
+  group,
+  weights
+) {
+  x <- as.matrix(x)
+
+  valid <- apply(
+    x,
+    1,
+    function(row) {
+      all(is.finite(row))
+    }
+  ) &
+    !is.na(group) &
+    is.finite(weights) &
+    weights > 0
+
+  x <- x[valid, , drop = FALSE]
+  group <- droplevels(
+    factor(group[valid])
+  )
+  weights <- weights[valid]
+
+  overall_means <- colSums(
+    x * weights
+  ) /
+    sum(weights)
+
+  total_ss <- sum(
+    (
+      x -
+        matrix(
+          overall_means,
+          nrow = nrow(x),
+          ncol = ncol(x),
+          byrow = TRUE
+        )
+    )^2 *
+      weights
+  )
+
+  fitted <- matrix(
+    NA_real_,
+    nrow = nrow(x),
+    ncol = ncol(x)
+  )
+
+  for (group_level in levels(group)) {
+    in_group <- group == group_level
+
+    group_means <- colSums(
+      x[in_group, , drop = FALSE] *
+        weights[in_group]
+    ) /
+      sum(
+        weights[in_group]
+      )
+
+    fitted[in_group, ] <- matrix(
+      group_means,
+      nrow = sum(in_group),
+      ncol = ncol(x),
+      byrow = TRUE
+    )
+  }
+
+  within_ss <- sum(
+    (x - fitted)^2 *
+      weights
+  )
+
+  1 - within_ss / total_ss
+}
+
+
+weighted_ward_clusters <- function(
+  x,
+  weights,
+  k = 3L
+) {
+  x <- as.matrix(x)
+  weights <- as.numeric(weights)
+
+  if (nrow(x) < k) {
+    stop(
+      "The number of cells must be at least as large as k."
+    )
+  }
+
+  if (
+    length(weights) != nrow(x) ||
+      any(!is.finite(weights)) ||
+      any(weights <= 0)
+  ) {
+    stop(
+      "All clustering weights must be positive and finite."
+    )
+  }
+
+  # Begin with each cell as its own cluster
+  clusters <- lapply(
+    seq_len(nrow(x)),
+    function(i) i
+  )
+
+  centers <- lapply(
+    seq_len(nrow(x)),
+    function(i) x[i, ]
+  )
+
+  cluster_weights <- weights
+
+  while (length(clusters) > k) {
+    n_clusters <- length(clusters)
+
+    best_i <- NA_integer_
+    best_j <- NA_integer_
+    best_cost <- Inf
+
+    for (i in seq_len(n_clusters - 1L)) {
+      for (j in seq.int(i + 1L, n_clusters)) {
+        difference <- centers[[i]] -
+          centers[[j]]
+
+        merge_cost <- (
+          cluster_weights[i] *
+            cluster_weights[j] /
+            (
+              cluster_weights[i] +
+                cluster_weights[j]
+            )
+        ) *
+          sum(
+            difference^2
+          )
+
+        if (merge_cost < best_cost) {
+          best_cost <- merge_cost
+          best_i <- i
+          best_j <- j
+        }
+      }
+    }
+
+    combined_weight <-
+      cluster_weights[best_i] +
+      cluster_weights[best_j]
+
+    combined_center <- (
+      cluster_weights[best_i] *
+        centers[[best_i]] +
+        cluster_weights[best_j] *
+        centers[[best_j]]
+    ) /
+      combined_weight
+
+    clusters[[best_i]] <- c(
+      clusters[[best_i]],
+      clusters[[best_j]]
+    )
+
+    centers[[best_i]] <- combined_center
+    cluster_weights[best_i] <- combined_weight
+
+    clusters <- clusters[-best_j]
+    centers <- centers[-best_j]
+    cluster_weights <- cluster_weights[-best_j]
+  }
+
+  assignment <- integer(
+    nrow(x)
+  )
+
+  for (cluster_number in seq_along(clusters)) {
+    assignment[
+      clusters[[cluster_number]]
+    ] <- cluster_number
+  }
+
+  assignment
+}
+
+
+run_density_scheme <- function(
+  data,
+  scheme = c(
+    "1000_3000",
+    "1000_5000"
+  ),
+  scheme_label
+) {
+  scheme <- match.arg(
+    scheme
+  )
+
+  required_variables <- c(
+    "secondary_ruca",
+    "popDens_sqmi",
+    "minDist_drive_min",
+    "pharmacy_count_15min",
+    "total_estimate"
+  )
+
+  missing_variables <- setdiff(
+    required_variables,
+    names(data)
+  )
+
+  if (length(missing_variables) > 0) {
+    stop(
+      paste(
+        "Missing required variables:",
+        paste(
+          missing_variables,
+          collapse = ", "
+        )
+      )
+    )
+  }
+
+
+  ## Prepare tract-level variables ####
+
+  analysis_data.df <- data %>%
+    mutate(
+      secondary_ruca_numeric =
+        suppressWarnings(
+          as.numeric(
+            as.character(
+              secondary_ruca
+            )
+          )
+        ),
+
+      secondary_ruca_code = if_else(
+        is.finite(
+          secondary_ruca_numeric
+        ),
+        sprintf(
+          "%.1f",
+          secondary_ruca_numeric
+        ),
+        NA_character_
+      ),
+
+      population_weight = if_else(
+        is.finite(total_estimate) &
+          total_estimate > 0,
+        as.numeric(total_estimate),
+        NA_real_
+      ),
+
+      access_complete =
+        is.finite(minDist_drive_min) &
+        is.finite(pharmacy_count_15min) &
+        is.finite(population_weight) &
+        population_weight > 0,
+
+      # Higher values indicate worse access
+      nearest_time_z = weighted_robust_z(
+        minDist_drive_min,
+        population_weight
+      ),
+
+      # Reverse the sign because more pharmacies indicate better access
+      pharmacy_scarcity_z = -weighted_robust_z(
+        pharmacy_count_15min,
+        population_weight
+      ),
+
+      tract_access_burden = rowMeans(
+        cbind(
+          nearest_time_z,
+          pharmacy_scarcity_z
+        ),
+        na.rm = FALSE
+      )
+    )
+
+
+  ## Define the density bands ####
+
+  if (scheme == "1000_3000") {
+    analysis_data.df <- analysis_data.df %>%
+      mutate(
+        density_band = case_when(
+          popDens_sqmi < 1000 ~
+            "<1000",
+
+          popDens_sqmi >= 1000 &
+            popDens_sqmi <= 3000 ~
+            "1000–3000",
+
+          popDens_sqmi > 3000 ~
+            ">3000",
+
+          TRUE ~
+            NA_character_
+        )
+      )
+  }
+
+
+  if (scheme == "1000_5000") {
+    analysis_data.df <- analysis_data.df %>%
+      mutate(
+        density_band = case_when(
+          popDens_sqmi < 1000 ~
+            "<1000",
+
+          popDens_sqmi >= 1000 &
+            popDens_sqmi <= 5000 ~
+            "1000–5000",
+
+          popDens_sqmi > 5000 ~
+            ">5000",
+
+          TRUE ~
+            NA_character_
+        )
+      )
+  }
+
+
+  ## Apply requested RUCA-cell collapses ####
+
+  collapse_across_density <- c(
+    "5.0",
+    "5.1",
+    "6.0",
+    "7.1",
+    "7.2",
+    "10.1",
+    "10.2",
+    "10.3"
+  )
+
+  analysis_data.df <- analysis_data.df %>%
+    mutate(
+      secondary_density_cell = case_when(
+        # Collapse all density categories for RUCA 2.1
+        secondary_ruca_code == "2.1" ~
+          "2.1: all densities",
+
+        # For the 1000–5000 specification, collapse 4.1
+        # into below 1000 versus at least 1000
+        scheme == "1000_5000" &
+          secondary_ruca_code == "4.1" &
+          popDens_sqmi < 1000 ~
+          "4.1: PD <1000",
+
+        scheme == "1000_5000" &
+          secondary_ruca_code == "4.1" &
+          popDens_sqmi >= 1000 ~
+          "4.1: PD ≥1000",
+
+        # Collapse specified secondary RUCA codes across density
+        secondary_ruca_code %in%
+          collapse_across_density ~
+          paste0(
+            secondary_ruca_code,
+            ": all densities"
+          ),
+
+        # Collapse 8.0, 8.1, and 8.2 across RUCA subtype and density
+        grepl(
+          "^8\\.",
+          secondary_ruca_code
+        ) ~
+          "8: all densities",
+
+        # Collapse RUCA 9 across density
+        secondary_ruca_code == "9.0" ~
+          "9: all densities",
+
+        # Retain density bands for remaining secondary RUCA codes
+        !is.na(secondary_ruca_code) &
+          !is.na(density_band) ~
+          paste0(
+            secondary_ruca_code,
+            ": PD ",
+            density_band
+          ),
+
+        TRUE ~
+          NA_character_
+      ),
+
+      ruca_sort = case_when(
+        grepl(
+          "^8:",
+          secondary_density_cell
+        ) ~
+          8,
+
+        grepl(
+          "^9:",
+          secondary_density_cell
+        ) ~
+          9,
+
+        TRUE ~
+          secondary_ruca_numeric
+      ),
+
+      density_sort = case_when(
+        grepl(
+          "all densities$",
+          secondary_density_cell
+        ) ~
+          0L,
+
+        grepl(
+          "PD <1000$",
+          secondary_density_cell
+        ) ~
+          1L,
+
+        grepl(
+          "PD (1000–3000|1000–5000|≥1000)$",
+          secondary_density_cell
+        ) ~
+          2L,
+
+        grepl(
+          "PD (>3000|>5000)$",
+          secondary_density_cell
+        ) ~
+          3L,
+
+        TRUE ~
+          9L
+      )
+    )
+
+
+  ## Calculate population-weighted access profiles for each cell ####
+
+  cell_profiles.df <- analysis_data.df %>%
+    filter(
+      !is.na(
+        secondary_density_cell
+      )
+    ) %>%
+    group_by(
+      secondary_density_cell,
+      ruca_sort,
+      density_sort
+    ) %>%
+    summarise(
+      n_tracts = n(),
+
+      n_complete = sum(
+        access_complete,
+        na.rm = TRUE
+      ),
+
+      population_all = sum(
+        population_weight,
+        na.rm = TRUE
+      ),
+
+      population_complete = sum(
+        population_weight[
+          access_complete
+        ],
+        na.rm = TRUE
+      ),
+
+      median_nearest_minutes =
+        weighted_median(
+          minDist_drive_min[
+            access_complete
+          ],
+          population_weight[
+            access_complete
+          ]
+        ),
+
+      median_pharmacy_count_15min =
+        weighted_median(
+          pharmacy_count_15min[
+            access_complete
+          ],
+          population_weight[
+            access_complete
+          ]
+        ),
+
+      median_nearest_time_z =
+        weighted_median(
+          nearest_time_z[
+            access_complete
+          ],
+          population_weight[
+            access_complete
+          ]
+        ),
+
+      median_pharmacy_scarcity_z =
+        weighted_median(
+          pharmacy_scarcity_z[
+            access_complete
+          ],
+          population_weight[
+            access_complete
+          ]
+        ),
+
+      .groups = "drop"
+    ) %>%
+    arrange(
+      ruca_sort,
+      density_sort
+    )
+
+
+  eligible_cells.df <- cell_profiles.df %>%
+    filter(
+      population_complete > 0,
+      is.finite(
+        median_nearest_time_z
+      ),
+      is.finite(
+        median_pharmacy_scarcity_z
+      )
+    )
+
+
+  if (nrow(eligible_cells.df) < 3) {
+    stop(
+      "Fewer than three cells have complete population-weighted access information."
+    )
+  }
+
+
+  ## Population-weighted Ward hierarchical clustering ####
+
+  profile_matrix <- eligible_cells.df %>%
+    select(
+      median_nearest_time_z,
+      median_pharmacy_scarcity_z
+    ) %>%
+    as.matrix()
+
+
+  eligible_cells.df$cluster_raw <-
+    weighted_ward_clusters(
+      x = profile_matrix,
+      weights =
+        eligible_cells.df$population_complete,
+      k = 3L
+    )
+
+
+  ## Attach cell assignments to individual tracts ####
+
+  tract_clusters.df <- analysis_data.df %>%
+    filter(
+      access_complete,
+      !is.na(
+        secondary_density_cell
+      )
+    ) %>%
+    inner_join(
+      eligible_cells.df %>%
+        select(
+          secondary_density_cell,
+          cluster_raw
+        ),
+      by = "secondary_density_cell"
+    )
+
+
+  ## Order clusters from lower to higher population-weighted burden ####
+
+  cluster_order.df <- tract_clusters.df %>%
+    group_by(
+      cluster_raw
+    ) %>%
+    summarise(
+      mean_access_burden =
+        weighted_mean_safe(
+          tract_access_burden,
+          population_weight
+        ),
+
+      .groups = "drop"
+    ) %>%
+    arrange(
+      mean_access_burden
+    ) %>%
+    mutate(
+      cluster_number = row_number()
+    )
+
+
+  tract_clusters.df <- tract_clusters.df %>%
+    left_join(
+      cluster_order.df,
+      by = "cluster_raw"
+    ) %>%
+    mutate(
+      cluster = factor(
+        cluster_number,
+        levels = 1:3,
+        labels = c(
+          "1 — Urban",
+          "2 — Suburban",
+          "3 — Rural"
+        )
+      )
+    )
+
+
+  cell_assignments.df <- eligible_cells.df %>%
+    left_join(
+      cluster_order.df,
+      by = "cluster_raw"
+    ) %>%
+    mutate(
+      cluster = factor(
+        cluster_number,
+        levels = 1:3,
+        labels = c(
+          "1 — Urban",
+          "2 — Suburban",
+          "3 — Rural"
+        )
+      )
+    ) %>%
+    select(
+      secondary_density_cell,
+      cluster
+    )
+
+
+  cell_profiles.df <- cell_profiles.df %>%
+    left_join(
+      cell_assignments.df,
+      by = "secondary_density_cell"
+    ) %>%
+    arrange(
+      ruca_sort,
+      density_sort
+    )
+
+
+  ## Population-weighted category summaries ####
+
+  total_clustered_population <- sum(
+    tract_clusters.df$population_weight,
+    na.rm = TRUE
+  )
+
+  cluster_summary.df <- tract_clusters.df %>%
+    group_by(
+      cluster
+    ) %>%
+    summarise(
+      n_cells = n_distinct(
+        secondary_density_cell
+      ),
+
+      n_tracts = n(),
+
+      population = sum(
+        population_weight,
+        na.rm = TRUE
+      ),
+
+      median_nearest_minutes =
+        weighted_median(
+          minDist_drive_min,
+          population_weight
+        ),
+
+      median_pharmacy_count_15min =
+        weighted_median(
+          pharmacy_count_15min,
+          population_weight
+        ),
+
+      .groups = "drop"
+    ) %>%
+    mutate(
+      population_share =
+        population /
+        total_clustered_population
+    )
+
+
+  ## Population-weighted goodness-of-fit metrics ####
+
+  overall_pseudo_r2 <-
+    weighted_multivariate_r_squared(
+      x = tract_clusters.df %>%
+        select(
+          nearest_time_z,
+          pharmacy_scarcity_z
+        ),
+
+      group =
+        tract_clusters.df$cluster,
+
+      weights =
+        tract_clusters.df$population_weight
+    )
+
+
+  nearest_time_r2 <- weighted_r_squared(
+    x =
+      tract_clusters.df$nearest_time_z,
+
+    group =
+      tract_clusters.df$cluster,
+
+    weights =
+      tract_clusters.df$population_weight
+  )
+
+
+  pharmacy_count_r2 <- weighted_r_squared(
+    x =
+      tract_clusters.df$pharmacy_scarcity_z,
+
+    group =
+      tract_clusters.df$cluster,
+
+    weights =
+      tract_clusters.df$population_weight
+  )
+
+
+  cluster_populations <- tapply(
+    tract_clusters.df$population_weight,
+    tract_clusters.df$cluster,
+    sum,
+    na.rm = TRUE
+  )
+
+
+  fit_metrics.df <- tibble::tibble(
+    density_specification =
+      scheme_label,
+
+    n_cells_clustered = sum(
+      !is.na(
+        cell_profiles.df$cluster
+      )
+    ),
+
+    n_tracts_clustered = nrow(
+      tract_clusters.df
+    ),
+
+    population_clustered = sum(
+      tract_clusters.df$population_weight,
+      na.rm = TRUE
+    ),
+
+    overall_pseudo_r2 =
+      overall_pseudo_r2,
+
+    nearest_time_r2 =
+      nearest_time_r2,
+
+    pharmacy_count_r2 =
+      pharmacy_count_r2,
+
+    smallest_cluster_population = min(
+      cluster_populations
+    ),
+
+    largest_cluster_population_share = max(
+      cluster_populations
+    ) /
+      sum(
+        cluster_populations
+      )
+  )
+
+
+  list(
+    scheme_label =
+      scheme_label,
+
+    analysis_data =
+      analysis_data.df,
+
+    cell_profiles =
+      cell_profiles.df,
+
+    tract_clusters =
+      tract_clusters.df,
+
+    cluster_summary =
+      cluster_summary.df,
+
+    fit_metrics =
+      fit_metrics.df
+  )
+}
+
+
+### Run the <1000 / 1000–3000 / >3000 specification ####
+
+density_1000_3000.results <- run_density_scheme(
+  data = tract_compare.df,
+  scheme = "1000_3000",
+  scheme_label = "<1000 / 1000–3000 / >3000"
+)
+
+```
+
+
+
+```{r}
+#| label: display_function
+#| echo: false
+#| include: false
+#| warning: false
+#| message: false
+
+make_density_display <- function(
+  results,
+  plot_title
+) {
+  ## Population-weighted access-profile plot ####
+
+  access_plot <- results$cell_profiles %>%
+    filter(
+      !is.na(cluster)
+    ) %>%
+    ggplot2::ggplot(
+      ggplot2::aes(
+        x = median_pharmacy_count_15min,
+        y = median_nearest_minutes,
+        color = cluster,
+        size = population_complete
+      )
+    ) +
+    ggplot2::geom_point(
+      alpha = 0.8
+    ) +
+    ggplot2::geom_text(
+      ggplot2::aes(
+        label = secondary_density_cell
+      ),
+      check_overlap = TRUE,
+      vjust = -0.8,
+      size = 3,
+      show.legend = FALSE
+    ) +
+    ggplot2::scale_size_area(
+      max_size = 10,
+      labels = scales::label_number(
+        scale_cut = scales::cut_short_scale()
+      )
+    ) +
+    ggplot2::labs(
+      title = plot_title,
+      subtitle = paste(
+        "Point size represents the population with complete access data.",
+        "Cells are grouped using population-weighted Ward clustering."
+      ),
+      x = "Population-weighted median pharmacies within 15 minutes",
+      y = "Population-weighted median time to nearest pharmacy",
+      color = "Candidate category",
+      size = "Population",
+      caption = paste(
+        "Lower-right cells generally have better pharmacy access;",
+        "upper-left cells generally have poorer access."
+      )
+    ) +
+    ggplot2::theme_minimal() +
+    ggplot2::theme(
+      panel.grid.minor = ggplot2::element_blank(),
+      legend.position = "bottom"
+    )
+
+
+  ## Cell-level crosswalk ####
+
+  cell_table <- results$cell_profiles %>%
+    select(
+      secondary_density_cell,
+      n_tracts,
+      n_complete,
+      population_complete,
+      median_nearest_minutes,
+      median_pharmacy_count_15min,
+      cluster
+    ) %>%
+    gt::gt() %>%
+    gt::tab_header(
+      title = paste(
+        results$scheme_label,
+        "population-weighted cell assignments"
+      )
+    ) %>%
+    gt::cols_label(
+      secondary_density_cell =
+        "Secondary RUCA × density cell",
+
+      n_tracts =
+        "All tracts",
+
+      n_complete =
+        "Complete tracts",
+
+      population_complete =
+        "Population represented",
+
+      median_nearest_minutes =
+        "Median nearest-pharmacy time",
+
+      median_pharmacy_count_15min =
+        "Median pharmacies within 15 minutes",
+
+      cluster =
+        "Three-category solution"
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        n_tracts,
+        n_complete,
+        population_complete
+      ),
+      decimals = 0,
+      use_seps = TRUE
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        median_nearest_minutes,
+        median_pharmacy_count_15min
+      ),
+      decimals = 2,
+      use_seps = TRUE
+    ) %>%
+    gt::sub_missing(
+      missing_text = "—"
+    ) %>%
+    gt::tab_style(
+      style = gt::cell_text(
+        whitespace = "nowrap"
+      ),
+      locations = gt::cells_body(
+        columns = c(
+          secondary_density_cell,
+          cluster
+        )
+      )
+    ) %>%
+    gt::opt_row_striping() %>%
+    gt::tab_options(
+      table.width = gt::pct(100),
+      table.layout = "auto",
+      table.font.size = gt::px(10),
+      data_row.padding = gt::px(3)
+    )
+
+
+  ## Category summaries ####
+
+  cluster_table <- results$cluster_summary %>%
+    gt::gt(
+      rowname_col = "cluster"
+    ) %>%
+    gt::tab_header(
+      title =
+        "Population-weighted access profiles of the three categories"
+    ) %>%
+    gt::cols_label(
+      n_cells =
+        "RUCA-density cells",
+
+      n_tracts =
+        "Complete tracts",
+
+      population =
+        "Population",
+
+      population_share =
+        "Population share",
+
+      median_nearest_minutes =
+        "Median nearest-pharmacy time",
+
+      median_pharmacy_count_15min =
+        "Median pharmacies within 15 minutes"
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        n_cells,
+        n_tracts,
+        population
+      ),
+      decimals = 0,
+      use_seps = TRUE
+    ) %>%
+    gt::fmt_percent(
+      columns = population_share,
+      decimals = 1
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        median_nearest_minutes,
+        median_pharmacy_count_15min
+      ),
+      decimals = 2,
+      use_seps = TRUE
+    ) %>%
+    gt::opt_row_striping() %>%
+    gt::tab_options(
+      table.width = gt::pct(100),
+      table.font.size = gt::px(11),
+      data_row.padding = gt::px(4)
+    )
+
+
+  ## Population-weighted goodness-of-fit metrics ####
+
+  fit_table <- results$fit_metrics %>%
+    gt::gt() %>%
+    gt::tab_header(
+      title =
+        "Population-weighted three-category goodness of fit"
+    ) %>%
+    gt::cols_label(
+      density_specification =
+        "Density specification",
+
+      n_cells_clustered =
+        "Cells",
+
+      n_tracts_clustered =
+        "Tracts",
+
+      population_clustered =
+        "Population",
+
+      overall_pseudo_r2 =
+        "Overall pseudo-R²",
+
+      nearest_time_r2 =
+        "Nearest-time R²",
+
+      pharmacy_count_r2 =
+        "Pharmacy-count R²",
+
+      smallest_cluster_population =
+        "Smallest category population",
+
+      largest_cluster_population_share =
+        "Largest category population share"
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        overall_pseudo_r2,
+        nearest_time_r2,
+        pharmacy_count_r2
+      ),
+      decimals = 3
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        n_cells_clustered,
+        n_tracts_clustered,
+        population_clustered,
+        smallest_cluster_population
+      ),
+      decimals = 0,
+      use_seps = TRUE
+    ) %>%
+    gt::fmt_percent(
+      columns = largest_cluster_population_share,
+      decimals = 1
+    ) %>%
+    gt::tab_options(
+      table.width = gt::pct(100),
+      table.font.size = gt::px(11)
+    )
+
+
+  ## Return objects rather than printing them ####
+
+  list(
+    access_plot = access_plot,
+    cell_table = cell_table,
+    cluster_table = cluster_table,
+    fit_table = fit_table
+  )
+}
+
+```
+
+##### Access plot
+
+```{r}
+#| label: display-density-1000-3000
+#| echo: false
+#| warning: false
+#| message: false
+#| fig-width: 11
+#| fig-height: 8
+
+density_1000_3000.display <- make_density_display(
+  results = density_1000_3000.results,
+
+  plot_title =
+    "Population-weighted access profiles using the 1,000–3,000 middle-density category"
+)
+
+density_1000_3000.display$access_plot
+```
+
+##### Category assignment table
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+density_1000_3000.display$cell_table
+```
+
+##### Population breakdown
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+density_1000_3000.display$cluster_table
+```
+
+##### Goodness of fit
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+density_1000_3000.display$fit_table
+```
+
+
+```{r}
+#| include: false
+#| eval: false
+
+table(urbanicity_input.df$secondary_ruca, urbanicity_input.df$popDens_4lvl)
+
+```
+
+#### 1000 -- 5000 Middle population density category
+
+```{r}
+#| label: analyze-density-1000-5000
+#| echo: false
+#| warning: false
+#| message: false
+
+### Run the <1000 / 1000–5000 / >5000 specification ####
+
+density_1000_5000.results <- run_density_scheme(
+  data = tract_compare.df,
+  scheme = "1000_5000",
+  scheme_label = "<1000 / 1000–5000 / >5000"
+)
+
+
+### Compare the two population-weighted specifications ####
+
+density_scheme_comparison.df <- bind_rows(
+  density_1000_3000.results$fit_metrics,
+  density_1000_5000.results$fit_metrics
+) %>%
+  arrange(
+    desc(
+      overall_pseudo_r2
+    )
+  ) %>%
+  mutate(
+    pseudo_r2_rank = row_number()
+  )
+```
+
+```{r}
+#| label: display-density-1000-5000
+#| echo: false
+#| warning: false
+#| message: false
+#| fig-width: 11
+#| fig-height: 8
+
+density_1000_5000.display <- make_density_display(
+  results = density_1000_5000.results,
+
+  plot_title =
+    "Access profiles using the 1,000–5,000 middle-density category"
+)
+
+density_1000_5000.display$access_plot
+
+density_1000_5000.display$cell_table
+
+density_1000_5000.display$cluster_table
+
+density_1000_5000.display$fit_table
+```
+
+```{r}
+#| label: comparison_table
+#| echo: false
+#| warning: false
+#| message: false
+#| fig-width: 11
+#| fig-height: 8
+
+
+### Direct comparison of density specifications ####
+
+density_comparison_table <-
+  density_scheme_comparison.df %>%
+  select(
+    pseudo_r2_rank,
+    density_specification,
+    n_cells_clustered,
+    n_tracts_clustered,
+    population_clustered,
+    overall_pseudo_r2,
+    nearest_time_r2,
+    pharmacy_count_r2,
+    smallest_cluster_population,
+    largest_cluster_population_share
+  ) %>%
+  gt::gt() %>%
+  gt::tab_header(
+    title =
+      "Comparison of the two density specifications",
+
+    subtitle = paste(
+      "Higher pseudo-R² indicates that the three categories explain",
+      "more variation in pharmacy access."
+    )
+  ) %>%
+  gt::cols_label(
+    pseudo_r2_rank =
+      "Rank",
+
+    density_specification =
+      "Density specification",
+
+    n_cells_clustered =
+      "Cells",
+
+    n_tracts_clustered =
+      "Tracts",
+
+    population_clustered =
+      "Population",
+
+    overall_pseudo_r2 =
+      "Overall pseudo-R²",
+
+    nearest_time_r2 =
+      "Nearest-time R²",
+
+    pharmacy_count_r2 =
+      "Pharmacy-count R²",
+
+    smallest_cluster_population =
+      "Smallest category population",
+
+    largest_cluster_population_share =
+      "Largest category population share"
+  ) %>%
+  gt::fmt_number(
+    columns = c(
+      overall_pseudo_r2,
+      nearest_time_r2,
+      pharmacy_count_r2
+    ),
+    decimals = 3
+  ) %>%
+  gt::fmt_number(
+    columns = c(
+      pseudo_r2_rank,
+      n_cells_clustered,
+      n_tracts_clustered,
+      population_clustered,
+      smallest_cluster_population
+    ),
+    decimals = 0,
+    use_seps = TRUE
+  ) %>%
+  gt::fmt_percent(
+    columns = largest_cluster_population_share,
+    decimals = 1
+  ) %>%
+  gt::opt_row_striping() %>%
+  gt::tab_options(
+    table.width = gt::pct(100),
+    table.font.size = gt::px(11),
+    data_row.padding = gt::px(4)
+  )
+
+
+density_comparison_table
+
+```
+
+
+### Using *road network distance* to nearest and count in 15 minutes {#networkmiles-y}
+
+#### 1000 -- 3000 Middle population density category {#used-categories}
+
+```{r}
+#| label: analyze-density-1000-3000_v2
+#| echo: false
+#| warning: false
+#| message: false
+
+### Population-weighted candidate urbanicity categories ####
+
+
+## Helper functions ####
+
+weighted_median <- function(
+  x,
+  weights
+) {
+  valid <- is.finite(x) &
+    is.finite(weights) &
+    weights > 0
+
+  x <- x[valid]
+  weights <- weights[valid]
+
+  if (length(x) == 0) {
+    return(NA_real_)
+  }
+
+  ordering <- order(x)
+
+  x <- x[ordering]
+  weights <- weights[ordering]
+
+  cumulative_weight <- cumsum(weights)
+
+  x[
+    which(
+      cumulative_weight >= sum(weights) / 2
+    )[1]
+  ]
+}
+
+
+weighted_mean_safe <- function(
+  x,
+  weights
+) {
+  valid <- is.finite(x) &
+    is.finite(weights) &
+    weights > 0
+
+  if (!any(valid)) {
+    return(NA_real_)
+  }
+
+  weighted.mean(
+    x[valid],
+    weights[valid]
+  )
+}
+
+
+weighted_sd <- function(
+  x,
+  weights
+) {
+  valid <- is.finite(x) &
+    is.finite(weights) &
+    weights > 0
+
+  x <- x[valid]
+  weights <- weights[valid]
+
+  if (length(x) < 2) {
+    return(NA_real_)
+  }
+
+  center <- weighted.mean(
+    x,
+    weights
+  )
+
+  sqrt(
+    sum(
+      weights * (x - center)^2
+    ) /
+      sum(weights)
+  )
+}
+
+
+weighted_robust_z <- function(
+  x,
+  weights
+) {
+  output <- rep(
+    NA_real_,
+    length(x)
+  )
+
+  valid <- is.finite(x) &
+    x >= 0 &
+    is.finite(weights) &
+    weights > 0
+
+  if (!any(valid)) {
+    return(output)
+  }
+
+  transformed <- log1p(
+    x[valid]
+  )
+
+  valid_weights <- weights[valid]
+
+  center <- weighted_median(
+    transformed,
+    valid_weights
+  )
+
+  spread <- 1.4826 * weighted_median(
+    abs(
+      transformed - center
+    ),
+    valid_weights
+  )
+
+  if (!is.finite(spread) || spread == 0) {
+    spread <- weighted_sd(
+      transformed,
+      valid_weights
+    )
+  }
+
+  if (!is.finite(spread) || spread == 0) {
+    output[valid] <- 0
+    return(output)
+  }
+
+  output[valid] <- (
+    transformed - center
+  ) / spread
+
+  output
+}
+
+
+weighted_r_squared <- function(
+  x,
+  group,
+  weights
+) {
+  valid <- is.finite(x) &
+    !is.na(group) &
+    is.finite(weights) &
+    weights > 0
+
+  x <- x[valid]
+
+  group <- droplevels(
+    factor(
+      group[valid]
+    )
+  )
+
+  weights <- weights[valid]
+
+  overall_mean <- weighted.mean(
+    x,
+    weights
+  )
+
+  total_ss <- sum(
+    weights *
+      (x - overall_mean)^2
+  )
+
+  if (!is.finite(total_ss) || total_ss == 0) {
+    return(NA_real_)
+  }
+
+  fitted <- rep(
+    NA_real_,
+    length(x)
+  )
+
+  for (group_level in levels(group)) {
+    in_group <- group == group_level
+
+    fitted[in_group] <- weighted.mean(
+      x[in_group],
+      weights[in_group]
+    )
+  }
+
+  within_ss <- sum(
+    weights *
+      (x - fitted)^2
+  )
+
+  1 - within_ss / total_ss
+}
+
+
+weighted_multivariate_r_squared <- function(
+  x,
+  group,
+  weights
+) {
+  x <- as.matrix(x)
+
+  valid <- apply(
+    x,
+    1,
+    function(row) {
+      all(
+        is.finite(row)
+      )
+    }
+  ) &
+    !is.na(group) &
+    is.finite(weights) &
+    weights > 0
+
+  x <- x[
+    valid,
+    ,
+    drop = FALSE
+  ]
+
+  group <- droplevels(
+    factor(
+      group[valid]
+    )
+  )
+
+  weights <- weights[valid]
+
+  overall_means <- colSums(
+    x * weights
+  ) /
+    sum(weights)
+
+  total_ss <- sum(
+    (
+      x -
+        matrix(
+          overall_means,
+          nrow = nrow(x),
+          ncol = ncol(x),
+          byrow = TRUE
+        )
+    )^2 *
+      weights
+  )
+
+  fitted <- matrix(
+    NA_real_,
+    nrow = nrow(x),
+    ncol = ncol(x)
+  )
+
+  for (group_level in levels(group)) {
+    in_group <- group == group_level
+
+    group_means <- colSums(
+      x[
+        in_group,
+        ,
+        drop = FALSE
+      ] *
+        weights[in_group]
+    ) /
+      sum(
+        weights[in_group]
+      )
+
+    fitted[
+      in_group,
+    ] <- matrix(
+      group_means,
+      nrow = sum(in_group),
+      ncol = ncol(x),
+      byrow = TRUE
+    )
+  }
+
+  within_ss <- sum(
+    (x - fitted)^2 *
+      weights
+  )
+
+  1 - within_ss / total_ss
+}
+
+
+weighted_ward_clusters <- function(
+  x,
+  weights,
+  k = 3L
+) {
+  x <- as.matrix(x)
+  weights <- as.numeric(weights)
+
+  if (nrow(x) < k) {
+    stop(
+      "The number of cells must be at least as large as k."
+    )
+  }
+
+  if (
+    length(weights) != nrow(x) ||
+      any(!is.finite(weights)) ||
+      any(weights <= 0)
+  ) {
+    stop(
+      "All clustering weights must be positive and finite."
+    )
+  }
+
+  # Begin with each RUCA-density cell as its own cluster
+  clusters <- lapply(
+    seq_len(
+      nrow(x)
+    ),
+    function(i) {
+      i
+    }
+  )
+
+  centers <- lapply(
+    seq_len(
+      nrow(x)
+    ),
+    function(i) {
+      x[i, ]
+    }
+  )
+
+  cluster_weights <- weights
+
+  while (length(clusters) > k) {
+    n_clusters <- length(clusters)
+
+    best_i <- NA_integer_
+    best_j <- NA_integer_
+    best_cost <- Inf
+
+    for (i in seq_len(n_clusters - 1L)) {
+      for (j in seq.int(i + 1L, n_clusters)) {
+        difference <- centers[[i]] -
+          centers[[j]]
+
+        merge_cost <- (
+          cluster_weights[i] *
+            cluster_weights[j] /
+            (
+              cluster_weights[i] +
+                cluster_weights[j]
+            )
+        ) *
+          sum(
+            difference^2
+          )
+
+        if (merge_cost < best_cost) {
+          best_cost <- merge_cost
+          best_i <- i
+          best_j <- j
+        }
+      }
+    }
+
+    combined_weight <-
+      cluster_weights[best_i] +
+      cluster_weights[best_j]
+
+    combined_center <- (
+      cluster_weights[best_i] *
+        centers[[best_i]] +
+        cluster_weights[best_j] *
+        centers[[best_j]]
+    ) /
+      combined_weight
+
+    clusters[[best_i]] <- c(
+      clusters[[best_i]],
+      clusters[[best_j]]
+    )
+
+    centers[[best_i]] <- combined_center
+
+    cluster_weights[best_i] <-
+      combined_weight
+
+    clusters <- clusters[
+      -best_j
+    ]
+
+    centers <- centers[
+      -best_j
+    ]
+
+    cluster_weights <- cluster_weights[
+      -best_j
+    ]
+  }
+
+  assignment <- integer(
+    nrow(x)
+  )
+
+  for (cluster_number in seq_along(clusters)) {
+    assignment[
+      clusters[[cluster_number]]
+    ] <- cluster_number
+  }
+
+  assignment
+}
+
+
+run_density_scheme <- function(
+  data,
+  scheme = c(
+    "1000_3000",
+    "1000_5000"
+  ),
+  scheme_label
+) {
+  scheme <- match.arg(
+    scheme
+  )
+
+  required_variables <- c(
+    "secondary_ruca",
+    "popDens_sqmi",
+    "minDist_drive_miles",
+    "pharmacy_count_15min",
+    "total_estimate"
+  )
+
+  missing_variables <- setdiff(
+    required_variables,
+    names(data)
+  )
+
+  if (length(missing_variables) > 0) {
+    stop(
+      paste(
+        "Missing required variables:",
+        paste(
+          missing_variables,
+          collapse = ", "
+        )
+      )
+    )
+  }
+
+
+  ## Prepare tract-level variables ####
+
+  analysis_data.df <- data %>%
+    mutate(
+      secondary_ruca_numeric =
+        suppressWarnings(
+          as.numeric(
+            as.character(
+              secondary_ruca
+            )
+          )
+        ),
+
+      secondary_ruca_code = if_else(
+        is.finite(
+          secondary_ruca_numeric
+        ),
+        sprintf(
+          "%.1f",
+          secondary_ruca_numeric
+        ),
+        NA_character_
+      ),
+
+      population_weight = if_else(
+        is.finite(total_estimate) &
+          total_estimate > 0,
+        as.numeric(total_estimate),
+        NA_real_
+      ),
+
+      access_complete =
+        is.finite(minDist_drive_miles) &
+        is.finite(pharmacy_count_15min) &
+        is.finite(population_weight) &
+        population_weight > 0,
+
+      # Greater road-network distance indicates worse access
+      nearest_distance_z = weighted_robust_z(
+        minDist_drive_miles,
+        population_weight
+      ),
+
+      # Reverse the sign because more pharmacies indicate better access
+      pharmacy_scarcity_z = -weighted_robust_z(
+        pharmacy_count_15min,
+        population_weight
+      ),
+
+      tract_access_burden = rowMeans(
+        cbind(
+          nearest_distance_z,
+          pharmacy_scarcity_z
+        ),
+        na.rm = FALSE
+      )
+    )
+
+
+  ## Define the density bands ####
+
+  if (scheme == "1000_3000") {
+    analysis_data.df <- analysis_data.df %>%
+      mutate(
+        density_band = case_when(
+          popDens_sqmi < 1000 ~
+            "<1000",
+
+          popDens_sqmi >= 1000 &
+            popDens_sqmi <= 3000 ~
+            "1000–3000",
+
+          popDens_sqmi > 3000 ~
+            ">3000",
+
+          TRUE ~
+            NA_character_
+        )
+      )
+  }
+
+
+  if (scheme == "1000_5000") {
+    analysis_data.df <- analysis_data.df %>%
+      mutate(
+        density_band = case_when(
+          popDens_sqmi < 1000 ~
+            "<1000",
+
+          popDens_sqmi >= 1000 &
+            popDens_sqmi <= 5000 ~
+            "1000–5000",
+
+          popDens_sqmi > 5000 ~
+            ">5000",
+
+          TRUE ~
+            NA_character_
+        )
+      )
+  }
+
+
+  ## Apply requested RUCA-cell collapses ####
+
+  collapse_across_density <- c(
+    "5.0",
+    "5.1",
+    "6.0",
+    "7.1",
+    "7.2",
+    "10.1",
+    "10.2",
+    "10.3"
+  )
+
+  analysis_data.df <- analysis_data.df %>%
+    mutate(
+      secondary_density_cell = case_when(
+        # Collapse all density categories for RUCA 2.1
+        secondary_ruca_code == "2.1" ~
+          "2.1: all densities",
+
+        # For the 1000–5000 specification, collapse 4.1
+        # into below 1000 versus at least 1000
+        scheme == "1000_5000" &
+          secondary_ruca_code == "4.1" &
+          popDens_sqmi < 1000 ~
+          "4.1: PD <1000",
+
+        scheme == "1000_5000" &
+          secondary_ruca_code == "4.1" &
+          popDens_sqmi >= 1000 ~
+          "4.1: PD ≥1000",
+
+        # Collapse specified secondary RUCA codes across density
+        secondary_ruca_code %in%
+          collapse_across_density ~
+          paste0(
+            secondary_ruca_code,
+            ": all densities"
+          ),
+
+        # Collapse 8.0, 8.1, and 8.2 across subtype and density
+        grepl(
+          "^8\\.",
+          secondary_ruca_code
+        ) ~
+          "8: all densities",
+
+        # Collapse RUCA 9 across density
+        secondary_ruca_code == "9.0" ~
+          "9: all densities",
+
+        # Retain density bands for the remaining RUCA codes
+        !is.na(secondary_ruca_code) &
+          !is.na(density_band) ~
+          paste0(
+            secondary_ruca_code,
+            ": PD ",
+            density_band
+          ),
+
+        TRUE ~
+          NA_character_
+      ),
+
+      ruca_sort = case_when(
+        grepl(
+          "^8:",
+          secondary_density_cell
+        ) ~
+          8,
+
+        grepl(
+          "^9:",
+          secondary_density_cell
+        ) ~
+          9,
+
+        TRUE ~
+          secondary_ruca_numeric
+      ),
+
+      density_sort = case_when(
+        grepl(
+          "all densities$",
+          secondary_density_cell
+        ) ~
+          0L,
+
+        grepl(
+          "PD <1000$",
+          secondary_density_cell
+        ) ~
+          1L,
+
+        grepl(
+          "PD (1000–3000|1000–5000|≥1000)$",
+          secondary_density_cell
+        ) ~
+          2L,
+
+        grepl(
+          "PD (>3000|>5000)$",
+          secondary_density_cell
+        ) ~
+          3L,
+
+        TRUE ~
+          9L
+      )
+    )
+
+
+  ## Calculate population-weighted access profiles for each cell ####
+
+  cell_profiles.df <- analysis_data.df %>%
+    filter(
+      !is.na(
+        secondary_density_cell
+      )
+    ) %>%
+    group_by(
+      secondary_density_cell,
+      ruca_sort,
+      density_sort
+    ) %>%
+    summarise(
+      n_tracts = n(),
+
+      n_complete = sum(
+        access_complete,
+        na.rm = TRUE
+      ),
+
+      population_all = sum(
+        population_weight,
+        na.rm = TRUE
+      ),
+
+      population_complete = sum(
+        population_weight[
+          access_complete
+        ],
+        na.rm = TRUE
+      ),
+
+      median_nearest_miles =
+        weighted_median(
+          minDist_drive_miles[
+            access_complete
+          ],
+          population_weight[
+            access_complete
+          ]
+        ),
+
+      median_pharmacy_count_15min =
+        weighted_median(
+          pharmacy_count_15min[
+            access_complete
+          ],
+          population_weight[
+            access_complete
+          ]
+        ),
+
+      median_nearest_distance_z =
+        weighted_median(
+          nearest_distance_z[
+            access_complete
+          ],
+          population_weight[
+            access_complete
+          ]
+        ),
+
+      median_pharmacy_scarcity_z =
+        weighted_median(
+          pharmacy_scarcity_z[
+            access_complete
+          ],
+          population_weight[
+            access_complete
+          ]
+        ),
+
+      .groups = "drop"
+    ) %>%
+    arrange(
+      ruca_sort,
+      density_sort
+    )
+
+
+  eligible_cells.df <- cell_profiles.df %>%
+    filter(
+      population_complete > 0,
+      is.finite(
+        median_nearest_distance_z
+      ),
+      is.finite(
+        median_pharmacy_scarcity_z
+      )
+    )
+
+
+  if (nrow(eligible_cells.df) < 3) {
+    stop(
+      paste(
+        "Fewer than three cells have complete",
+        "population-weighted access information."
+      )
+    )
+  }
+
+
+  ## Population-weighted Ward hierarchical clustering ####
+
+  profile_matrix <- eligible_cells.df %>%
+    select(
+      median_nearest_distance_z,
+      median_pharmacy_scarcity_z
+    ) %>%
+    as.matrix()
+
+
+  eligible_cells.df$cluster_raw <-
+    weighted_ward_clusters(
+      x = profile_matrix,
+      weights =
+        eligible_cells.df$population_complete,
+      k = 3L
+    )
+
+
+  ## Attach cell assignments to individual tracts ####
+
+  tract_clusters.df <- analysis_data.df %>%
+    filter(
+      access_complete,
+      !is.na(
+        secondary_density_cell
+      )
+    ) %>%
+    inner_join(
+      eligible_cells.df %>%
+        select(
+          secondary_density_cell,
+          cluster_raw
+        ),
+      by = "secondary_density_cell"
+    )
+
+
+  ## Order clusters from lower to higher access burden ####
+
+  cluster_order.df <- tract_clusters.df %>%
+    group_by(
+      cluster_raw
+    ) %>%
+    summarise(
+      mean_access_burden =
+        weighted_mean_safe(
+          tract_access_burden,
+          population_weight
+        ),
+
+      .groups = "drop"
+    ) %>%
+    arrange(
+      mean_access_burden
+    ) %>%
+    mutate(
+      cluster_number = row_number()
+    )
+
+
+  tract_clusters.df <- tract_clusters.df %>%
+    left_join(
+      cluster_order.df,
+      by = "cluster_raw"
+    ) %>%
+    mutate(
+      cluster = factor(
+        cluster_number,
+        levels = 1:3,
+        labels = c(
+          "1 — Urban",
+          "2 — Suburban",
+          "3 — Rural"
+        )
+      )
+    )
+
+
+  cell_assignments.df <- eligible_cells.df %>%
+    left_join(
+      cluster_order.df,
+      by = "cluster_raw"
+    ) %>%
+    mutate(
+      cluster = factor(
+        cluster_number,
+        levels = 1:3,
+        labels = c(
+          "1 — Urban",
+          "2 — Suburban",
+          "3 — Rural"
+        )
+      )
+    ) %>%
+    select(
+      secondary_density_cell,
+      cluster
+    )
+
+
+  cell_profiles.df <- cell_profiles.df %>%
+    left_join(
+      cell_assignments.df,
+      by = "secondary_density_cell"
+    ) %>%
+    arrange(
+      ruca_sort,
+      density_sort
+    )
+
+
+  ## Population-weighted category summaries ####
+
+  total_clustered_population <- sum(
+    tract_clusters.df$population_weight,
+    na.rm = TRUE
+  )
+
+  cluster_summary.df <- tract_clusters.df %>%
+    group_by(
+      cluster
+    ) %>%
+    summarise(
+      n_cells = n_distinct(
+        secondary_density_cell
+      ),
+
+      n_tracts = n(),
+
+      population = sum(
+        population_weight,
+        na.rm = TRUE
+      ),
+
+      median_nearest_miles =
+        weighted_median(
+          minDist_drive_miles,
+          population_weight
+        ),
+
+      median_pharmacy_count_15min =
+        weighted_median(
+          pharmacy_count_15min,
+          population_weight
+        ),
+
+      .groups = "drop"
+    ) %>%
+    mutate(
+      population_share =
+        population /
+        total_clustered_population
+    )
+
+
+  ## Population-weighted goodness-of-fit metrics ####
+
+  overall_pseudo_r2 <-
+    weighted_multivariate_r_squared(
+      x = tract_clusters.df %>%
+        select(
+          nearest_distance_z,
+          pharmacy_scarcity_z
+        ),
+
+      group =
+        tract_clusters.df$cluster,
+
+      weights =
+        tract_clusters.df$population_weight
+    )
+
+
+  nearest_distance_r2 <- weighted_r_squared(
+    x =
+      tract_clusters.df$nearest_distance_z,
+
+    group =
+      tract_clusters.df$cluster,
+
+    weights =
+      tract_clusters.df$population_weight
+  )
+
+
+  pharmacy_count_r2 <- weighted_r_squared(
+    x =
+      tract_clusters.df$pharmacy_scarcity_z,
+
+    group =
+      tract_clusters.df$cluster,
+
+    weights =
+      tract_clusters.df$population_weight
+  )
+
+
+  cluster_populations <- tapply(
+    tract_clusters.df$population_weight,
+    tract_clusters.df$cluster,
+    sum,
+    na.rm = TRUE
+  )
+
+
+  fit_metrics.df <- tibble::tibble(
+    density_specification =
+      scheme_label,
+
+    n_cells_clustered = sum(
+      !is.na(
+        cell_profiles.df$cluster
+      )
+    ),
+
+    n_tracts_clustered = nrow(
+      tract_clusters.df
+    ),
+
+    population_clustered = sum(
+      tract_clusters.df$population_weight,
+      na.rm = TRUE
+    ),
+
+    overall_pseudo_r2 =
+      overall_pseudo_r2,
+
+    nearest_distance_r2 =
+      nearest_distance_r2,
+
+    pharmacy_count_r2 =
+      pharmacy_count_r2,
+
+    smallest_cluster_population = min(
+      cluster_populations
+    ),
+
+    largest_cluster_population_share = max(
+      cluster_populations
+    ) /
+      sum(
+        cluster_populations
+      )
+  )
+
+
+  list(
+    scheme_label =
+      scheme_label,
+
+    analysis_data =
+      analysis_data.df,
+
+    cell_profiles =
+      cell_profiles.df,
+
+    tract_clusters =
+      tract_clusters.df,
+
+    cluster_summary =
+      cluster_summary.df,
+
+    fit_metrics =
+      fit_metrics.df
+  )
+}
+
+
+### Run the <1000 / 1000–3000 / >3000 specification ####
+
+density_1000_3000.results <- run_density_scheme(
+  data = tract_compare.df,
+  scheme = "1000_3000",
+  scheme_label = "<1000 / 1000–3000 / >3000"
+)
+```
+
+
+
+```{r}
+#| label: display-function_v2
+#| echo: false
+#| include: false
+#| warning: false
+#| message: false
+
+make_density_display <- function(
+  results,
+  plot_title
+) {
+  ## Population-weighted access-profile plot ####
+
+  access_plot <- results$cell_profiles %>%
+    filter(
+      !is.na(cluster)
+    ) %>%
+    ggplot2::ggplot(
+      ggplot2::aes(
+        x = median_pharmacy_count_15min,
+        y = median_nearest_miles,
+        color = cluster,
+        size = population_complete
+      )
+    ) +
+    ggplot2::geom_point(
+      alpha = 0.8
+    ) +
+    ggplot2::geom_text(
+      ggplot2::aes(
+        label = secondary_density_cell
+      ),
+      check_overlap = TRUE,
+      vjust = -0.8,
+      size = 3,
+      show.legend = FALSE
+    ) +
+    # ggplot2::scale_size_area(
+    #   max_size = 10,
+    #   labels = scales::label_number(
+    #     scale_cut = scales::cut_short_scale()
+    #   )
+    # ) +
+    ggplot2::scale_size_area(
+      max_size = 10,
+      labels = scales::label_number(
+        scale_cut = scales::cut_short_scale()
+      )
+    ) +
+    # Explicit colors
+    ggplot2::scale_color_manual(
+      values = urbanicity_colors,
+      breaks = names(urbanicity_colors),
+      drop = FALSE
+    ) +
+    ggplot2::labs(
+      title = plot_title,
+      subtitle = paste(
+        "Point size represents the population with complete access data.",
+        "Cells are grouped using population-weighted Ward clustering."
+      ),
+      x = paste(
+        "Population-weighted median pharmacies",
+        "within 15 minutes"
+      ),
+      y = paste(
+        "Population-weighted median road-network distance",
+        "to the nearest pharmacy (miles)"
+      ),
+      color = "Candidate category",
+      size = "Population",
+      caption = paste(
+        "Lower-right cells generally have better pharmacy access;",
+        "upper-left cells generally have poorer access."
+      )
+    ) +
+    ggplot2::theme_minimal() +
+    ggplot2::theme(
+      panel.grid.minor =
+        ggplot2::element_blank(),
+
+      legend.position =
+        "bottom"
+    )
+
+
+  ## Cell-level crosswalk ####
+
+  cell_table <- results$cell_profiles %>%
+    select(
+      secondary_density_cell,
+      n_tracts,
+      n_complete,
+      population_complete,
+      median_nearest_miles,
+      median_pharmacy_count_15min,
+      cluster
+    ) %>%
+    gt::gt() %>%
+    gt::tab_header(
+      title = paste(
+        results$scheme_label,
+        "population-weighted cell assignments"
+      )
+    ) %>%
+    gt::cols_label(
+      secondary_density_cell =
+        "Secondary RUCA × density cell",
+
+      n_tracts =
+        "All tracts",
+
+      n_complete =
+        "Complete tracts",
+
+      population_complete =
+        "Population represented",
+
+      median_nearest_miles =
+        "Median nearest-pharmacy distance (miles)",
+
+      median_pharmacy_count_15min =
+        "Median pharmacies within 15 minutes",
+
+      cluster =
+        "Three-category solution"
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        n_tracts,
+        n_complete,
+        population_complete
+      ),
+      decimals = 0,
+      use_seps = TRUE
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        median_nearest_miles,
+        median_pharmacy_count_15min
+      ),
+      decimals = 2,
+      use_seps = TRUE
+    ) %>%
+    gt::sub_missing(
+      missing_text = "—"
+    ) %>%
+    gt::tab_style(
+      style = gt::cell_text(
+        whitespace = "nowrap"
+      ),
+      locations = gt::cells_body(
+        columns = c(
+          secondary_density_cell,
+          cluster
+        )
+      )
+    ) %>%
+    gt::opt_row_striping() %>%
+    gt::tab_options(
+      table.width = gt::pct(100),
+      table.layout = "auto",
+      table.font.size = gt::px(10),
+      data_row.padding = gt::px(3)
+    )
+
+
+  ## Category summaries ####
+
+  cluster_table <- results$cluster_summary %>%
+    gt::gt(
+      rowname_col = "cluster"
+    ) %>%
+    gt::tab_header(
+      title =
+        "Access profiles of the three categories"
+    ) %>%
+    gt::cols_label(
+      n_cells =
+        "RUCA-density cells",
+
+      n_tracts =
+        "Complete tracts",
+
+      population =
+        "Population",
+
+      population_share =
+        "Population share",
+
+      median_nearest_miles =
+        "Median nearest-pharmacy distance (miles)",
+
+      median_pharmacy_count_15min =
+        "Median pharmacies within 15 minutes"
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        n_cells,
+        n_tracts,
+        population
+      ),
+      decimals = 0,
+      use_seps = TRUE
+    ) %>%
+    gt::fmt_percent(
+      columns = population_share,
+      decimals = 1
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        median_nearest_miles,
+        median_pharmacy_count_15min
+      ),
+      decimals = 2,
+      use_seps = TRUE
+    ) %>%
+    gt::opt_row_striping() %>%
+    gt::tab_options(
+      table.width = gt::pct(100),
+      table.font.size = gt::px(11),
+      data_row.padding = gt::px(4)
+    )
+
+
+  ## Population-weighted goodness-of-fit metrics ####
+
+  fit_table <- results$fit_metrics %>%
+    gt::gt() %>%
+    gt::tab_header(
+      title =
+        "Three-category goodness of fit"
+    ) %>%
+    gt::cols_label(
+      density_specification =
+        "Density specification",
+
+      n_cells_clustered =
+        "Cells",
+
+      n_tracts_clustered =
+        "Tracts",
+
+      population_clustered =
+        "Population",
+
+      overall_pseudo_r2 =
+        "Overall pseudo-R²",
+
+      nearest_distance_r2 =
+        "Nearest-distance R²",
+
+      pharmacy_count_r2 =
+        "Pharmacy-count R²",
+
+      smallest_cluster_population =
+        "Smallest category population",
+
+      largest_cluster_population_share =
+        "Largest category population share"
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        overall_pseudo_r2,
+        nearest_distance_r2,
+        pharmacy_count_r2
+      ),
+      decimals = 3
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        n_cells_clustered,
+        n_tracts_clustered,
+        population_clustered,
+        smallest_cluster_population
+      ),
+      decimals = 0,
+      use_seps = TRUE
+    ) %>%
+    gt::fmt_percent(
+      columns =
+        largest_cluster_population_share,
+      decimals = 1
+    ) %>%
+    gt::tab_options(
+      table.width = gt::pct(100),
+      table.font.size = gt::px(11)
+    )
+
+
+  ## Return objects for top-level Quarto rendering ####
+
+  list(
+    access_plot = access_plot,
+    cell_table = cell_table,
+    cluster_table = cluster_table,
+    fit_table = fit_table
+  )
+}
+```
+
+##### Access plot
+
+```{r}
+#| label: display-density-1000-3000_v2
+#| echo: false
+#| warning: false
+#| message: false
+#| fig-width: 11
+#| fig-height: 8
+
+density_1000_3000.display <- make_density_display(
+  results =
+    density_1000_3000.results,
+
+  plot_title =
+    paste(
+      "Population-weighted access profiles using the",
+      "1,000–3,000 middle-density category"
+    )
+)
+
+density_1000_3000.display$access_plot
+```
+
+##### Category assignment table
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+density_1000_3000.display$cell_table
+```
+
+##### Population breakdown 1000 -- 3000 {#pop-breakdown-1000-3000_v2}
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+density_1000_3000.display$cluster_table
+```
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+density_1000_3000.display$fit_table
+```
+
+##### Categorizations
+
+```{r}
+#| echo: false
+#| warning: false
+ruca_density_table <- make_ruca_density_table(
+  results = density_1000_3000.results,
+  colors = urbanicity_colors
+)
+
+ruca_density_table
+
+```
+
+#### 1000 -- 5000 Middle population density category 
+```{r}
+#| label: analyze-density-1000-5000_v2
+#| echo: false
+#| warning: false
+#| message: false
+
+### Run the <1000 / 1000–5000 / >5000 specification ####
+
+density_1000_5000.results <- run_density_scheme(
+  data = tract_compare.df,
+  scheme = "1000_5000",
+  scheme_label = "<1000 / 1000–5000 / >5000"
+)
+
+
+### Compare the two population-weighted specifications ####
+
+density_scheme_comparison.df <- bind_rows(
+  density_1000_3000.results$fit_metrics,
+  density_1000_5000.results$fit_metrics
+) %>%
+  arrange(
+    desc(
+      overall_pseudo_r2
+    )
+  ) %>%
+  mutate(
+    pseudo_r2_rank = row_number()
+  )
+```
+
+```{r}
+#| label: display-density-1000-5000_v2
+#| echo: false
+#| warning: false
+#| message: false
+#| fig-width: 11
+#| fig-height: 8
+
+density_1000_5000.display <- make_density_display(
+  results =
+    density_1000_5000.results,
+
+  plot_title =
+    paste(
+      "Population-weighted access profiles using the",
+      "1,000–5,000 middle-density category"
+    )
+)
+```
+
+##### Access Plot
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+density_1000_5000.display$access_plot
+```
+
+##### Population breakdown 1000 -- 5000 {#pop-breakdown-1000-5000_v2}
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+density_1000_5000.display$cell_table
+```
+
+##### Goodness of fit
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+density_1000_5000.display$cluster_table
+```
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+density_1000_5000.display$fit_table
+```
+
+### Method comparison {#comparison-table_v2}
+
+```{r}
+#| label: comparison-table_v2
+#| echo: false
+#| warning: false
+#| message: false
+
+### Direct comparison of density specifications ####
+
+density_comparison_table <-
+  density_scheme_comparison.df %>%
+  select(
+    pseudo_r2_rank,
+    density_specification,
+    n_cells_clustered,
+    n_tracts_clustered,
+    population_clustered,
+    overall_pseudo_r2,
+    nearest_distance_r2,
+    pharmacy_count_r2,
+    smallest_cluster_population,
+    largest_cluster_population_share
+  ) %>%
+  gt::gt() %>%
+  gt::tab_header(
+    title =
+      "Comparison of the two density specifications",
+
+    subtitle = paste(
+      "Higher pseudo-R² indicates that the three categories explain",
+      paste(
+        "more variation in road-network distance",
+        "and pharmacy availability."
+      )
+    )
+  ) %>%
+  gt::cols_label(
+    pseudo_r2_rank =
+      "Rank",
+
+    density_specification =
+      "Density specification",
+
+    n_cells_clustered =
+      "Cells",
+
+    n_tracts_clustered =
+      "Tracts",
+
+    population_clustered =
+      "Population",
+
+    overall_pseudo_r2 =
+      "overall pseudo-R²",
+
+    nearest_distance_r2 =
+      "nearest-distance R²",
+
+    pharmacy_count_r2 =
+      "pharmacy-count R²",
+
+    smallest_cluster_population =
+      "Smallest category population",
+
+    largest_cluster_population_share =
+      "Largest category population share"
+  ) %>%
+  gt::fmt_number(
+    columns = c(
+      overall_pseudo_r2,
+      nearest_distance_r2,
+      pharmacy_count_r2
+    ),
+    decimals = 3
+  ) %>%
+  gt::fmt_number(
+    columns = c(
+      pseudo_r2_rank,
+      n_cells_clustered,
+      n_tracts_clustered,
+      population_clustered,
+      smallest_cluster_population
+    ),
+    decimals = 0,
+    use_seps = TRUE
+  ) %>%
+  gt::fmt_percent(
+    columns =
+      largest_cluster_population_share,
+    decimals = 1
+  ) %>%
+  gt::opt_row_striping() %>%
+  gt::tab_options(
+    table.width = gt::pct(100),
+    table.font.size = gt::px(11),
+    data_row.padding = gt::px(4)
+  )
+
+
+density_comparison_table
+```
+
+
+```{r}
+#| label: close_connections
+#| echo: false
+#| message: false
+#| warning: false
+#| include: false
+
+close_ssh_tunnel(tunnel_pid)
+DBI::dbDisconnect(con)
+
+```
+
+
+### Using *road network distance* to nearest and count in *10 miles* {#network-miles-count}
+
+#### 1000 -- 3000 Middle population density category
+
+```{r}
+#| label: analyze-density-1000-3000_vNetMiles
+#| echo: false
+#| warning: false
+#| message: false
+
+### Population-weighted candidate urbanicity categories ####
+
+
+## Helper functions ####
+
+
+run_density_scheme_vNetMiles <- function(
+  data,
+  scheme = c(
+    "1000_3000",
+    "1000_5000",
+  ),
+  scheme_label
+) {
+
+  ## Prepare tract-level variables ####
+
+  analysis_data.df <- tract_compare.df %>%
+    mutate(
+      secondary_ruca_numeric =
+        suppressWarnings(
+          as.numeric(
+            as.character(
+              secondary_ruca
+            )
+          )
+        ),
+
+      secondary_ruca_code = if_else(
+        is.finite(
+          secondary_ruca_numeric
+        ),
+        sprintf(
+          "%.1f",
+          secondary_ruca_numeric
+        ),
+        NA_character_
+      ),
+
+      population_weight = if_else(
+        is.finite(total_estimate) &
+          total_estimate > 0,
+        as.numeric(total_estimate),
+        NA_real_
+      ),
+
+      access_complete =
+        is.finite(min_drive_dist_miles) &
+        is.finite(count_in_10mi_drive) &
+        is.finite(population_weight) &
+        population_weight > 0,
+
+      # Greater road-network distance indicates worse access
+      nearest_distance_z = weighted_robust_z(
+        min_drive_dist_miles,
+        population_weight
+      ),
+
+      # Reverse the sign because more pharmacies indicate better access
+      pharmacy_scarcity_z = -weighted_robust_z(
+        count_in_10mi_drive,
+        population_weight
+      ),
+
+      tract_access_burden = rowMeans(
+        cbind(
+          nearest_distance_z,
+          pharmacy_scarcity_z
+        ),
+        na.rm = FALSE
+      )
+    )
+
+
+  ## Define the density bands ####
+
+  if (scheme == "1000_3000") {
+    analysis_data.df <- analysis_data.df %>%
+      mutate(
+        density_band = case_when(
+          popDens_sqmi < 1000 ~
+            "<1000",
+
+          popDens_sqmi >= 1000 &
+            popDens_sqmi <= 3000 ~
+            "1000–3000",
+
+          popDens_sqmi > 3000 ~
+            ">3000",
+
+          TRUE ~
+            NA_character_
+        )
+      )
+  }
+
+
+  if (scheme == "1000_5000") {
+    analysis_data.df <- analysis_data.df %>%
+      mutate(
+        density_band = case_when(
+          popDens_sqmi < 1000 ~
+            "<1000",
+
+          popDens_sqmi >= 1000 &
+            popDens_sqmi <= 5000 ~
+            "1000–5000",
+
+          popDens_sqmi > 5000 ~
+            ">5000",
+
+          TRUE ~
+            NA_character_
+        )
+      )
+  }
+
+
+  ## Apply requested RUCA-cell collapses ####
+
+  collapse_across_density <- c(
+    "5.0",
+    "5.1",
+    "6.0",
+    "7.1",
+    "7.2",
+    "10.1",
+    "10.2",
+    "10.3"
+  )
+
+  analysis_data.df <- analysis_data.df %>%
+    mutate(
+      secondary_density_cell = case_when(
+        # Collapse all density categories for RUCA 2.1
+        secondary_ruca_code == "2.1" ~
+          "2.1: all densities",
+
+        # For the 1000–5000 specification, collapse 4.1
+        # into below 1000 versus at least 1000
+        scheme == "1000_5000" &
+          secondary_ruca_code == "4.1" &
+          popDens_sqmi < 1000 ~
+          "4.1: PD <1000",
+
+        scheme == "1000_5000" &
+          secondary_ruca_code == "4.1" &
+          popDens_sqmi >= 1000 ~
+          "4.1: PD ≥1000",
+
+        # Collapse specified secondary RUCA codes across density
+        secondary_ruca_code %in%
+          collapse_across_density ~
+          paste0(
+            secondary_ruca_code,
+            ": all densities"
+          ),
+
+        # Collapse 8.0, 8.1, and 8.2 across subtype and density
+        grepl(
+          "^8\\.",
+          secondary_ruca_code
+        ) ~
+          "8: all densities",
+
+        # Collapse RUCA 9 across density
+        secondary_ruca_code == "9.0" ~
+          "9: all densities",
+
+        # Retain density bands for the remaining RUCA codes
+        !is.na(secondary_ruca_code) &
+          !is.na(density_band) ~
+          paste0(
+            secondary_ruca_code,
+            ": PD ",
+            density_band
+          ),
+
+        TRUE ~
+          NA_character_
+      ),
+
+      ruca_sort = case_when(
+        grepl(
+          "^8:",
+          secondary_density_cell
+        ) ~
+          8,
+
+        grepl(
+          "^9:",
+          secondary_density_cell
+        ) ~
+          9,
+
+        TRUE ~
+          secondary_ruca_numeric
+      ),
+
+      density_sort = case_when(
+        grepl(
+          "all densities$",
+          secondary_density_cell
+        ) ~
+          0L,
+
+        grepl(
+          "PD <1000$",
+          secondary_density_cell
+        ) ~
+          1L,
+
+        grepl(
+          "PD (1000–3000|1000–5000|≥1000)$",
+          secondary_density_cell
+        ) ~
+          2L,
+
+        grepl(
+          "PD (>3000|>5000)$",
+          secondary_density_cell
+        ) ~
+          3L,
+
+        TRUE ~
+          9L
+      )
+    )
+
+
+  ## Calculate population-weighted access profiles for each cell ####
+
+  cell_profiles.df <- analysis_data.df %>%
+    filter(
+      !is.na(
+        secondary_density_cell
+      )
+    ) %>%
+    group_by(
+      secondary_density_cell,
+      ruca_sort,
+      density_sort
+    ) %>%
+    summarise(
+      n_tracts = n(),
+
+      n_complete = sum(
+        access_complete,
+        na.rm = TRUE
+      ),
+
+      population_all = sum(
+        population_weight,
+        na.rm = TRUE
+      ),
+
+      population_complete = sum(
+        population_weight[
+          access_complete
+        ],
+        na.rm = TRUE
+      ),
+
+      median_nearest_miles =
+        weighted_median(
+          min_drive_dist_miles[
+            access_complete
+          ],
+          population_weight[
+            access_complete
+          ]
+        ),
+
+      median_count_in_10mi_drive =
+        weighted_median(
+          count_in_10mi_drive[
+            access_complete
+          ],
+          population_weight[
+            access_complete
+          ]
+        ),
+
+      median_nearest_distance_z =
+        weighted_median(
+          nearest_distance_z[
+            access_complete
+          ],
+          population_weight[
+            access_complete
+          ]
+        ),
+
+      median_pharmacy_scarcity_z =
+        weighted_median(
+          pharmacy_scarcity_z[
+            access_complete
+          ],
+          population_weight[
+            access_complete
+          ]
+        ),
+
+      .groups = "drop"
+    ) %>%
+    arrange(
+      ruca_sort,
+      density_sort
+    )
+
+
+  eligible_cells.df <- cell_profiles.df %>%
+    filter(
+      population_complete > 0,
+      is.finite(
+        median_nearest_distance_z
+      ),
+      is.finite(
+        median_pharmacy_scarcity_z
+      )
+    )
+
+
+  if (nrow(eligible_cells.df) < 3) {
+    stop(
+      paste(
+        "Fewer than three cells have complete",
+        "access information."
+      )
+    )
+  }
+
+
+  ## Population-weighted Ward hierarchical clustering ####
+
+  profile_matrix <- eligible_cells.df %>%
+    select(
+      median_nearest_distance_z,
+      median_pharmacy_scarcity_z
+    ) %>%
+    as.matrix()
+
+
+  eligible_cells.df$cluster_raw <-
+    weighted_ward_clusters(
+      x = profile_matrix,
+      weights =
+        eligible_cells.df$population_complete,
+      k = 3L
+    )
+
+
+  ## Attach cell assignments to individual tracts ####
+
+  tract_clusters.df <- analysis_data.df %>%
+    filter(
+      access_complete,
+      !is.na(
+        secondary_density_cell
+      )
+    ) %>%
+    inner_join(
+      eligible_cells.df %>%
+        select(
+          secondary_density_cell,
+          cluster_raw
+        ),
+      by = "secondary_density_cell"
+    )
+
+
+  ## Order clusters from lower to higher access burden ####
+
+  cluster_order.df <- tract_clusters.df %>%
+    group_by(
+      cluster_raw
+    ) %>%
+    summarise(
+      mean_access_burden =
+        weighted_mean_safe(
+          tract_access_burden,
+          population_weight
+        ),
+
+      .groups = "drop"
+    ) %>%
+    arrange(
+      mean_access_burden
+    ) %>%
+    mutate(
+      cluster_number = row_number()
+    )
+
+
+  tract_clusters.df <- tract_clusters.df %>%
+    left_join(
+      cluster_order.df,
+      by = "cluster_raw"
+    ) %>%
+    mutate(
+      cluster = factor(
+        cluster_number,
+        levels = 1:3,
+        labels = c(
+          "1 — Urban",
+          "2 — Suburban",
+          "3 — Rural"
+        )
+      )
+    )
+
+
+  cell_assignments.df <- eligible_cells.df %>%
+    left_join(
+      cluster_order.df,
+      by = "cluster_raw"
+    ) %>%
+    mutate(
+      cluster = factor(
+        cluster_number,
+        levels = 1:3,
+        labels = c(
+          "1 — Urban",
+          "2 — Suburban",
+          "3 — Rural"
+        )
+      )
+    ) %>%
+    select(
+      secondary_density_cell,
+      cluster
+    )
+
+
+  cell_profiles.df <- cell_profiles.df %>%
+    left_join(
+      cell_assignments.df,
+      by = "secondary_density_cell"
+    ) %>%
+    arrange(
+      ruca_sort,
+      density_sort
+    )
+
+
+  ## Population-weighted category summaries ####
+
+  total_clustered_population <- sum(
+    tract_clusters.df$population_weight,
+    na.rm = TRUE
+  )
+
+  cluster_summary.df <- tract_clusters.df %>%
+    group_by(
+      cluster
+    ) %>%
+    summarise(
+      n_cells = n_distinct(
+        secondary_density_cell
+      ),
+
+      n_tracts = n(),
+
+      population = sum(
+        population_weight,
+        na.rm = TRUE
+      ),
+
+      median_nearest_miles =
+        weighted_median(
+          min_drive_dist_miles,
+          population_weight
+        ),
+
+      median_count_in_10mi_drive =
+        weighted_median(
+          count_in_10mi_drive,
+          population_weight
+        ),
+
+      .groups = "drop"
+    ) %>%
+    mutate(
+      population_share =
+        population /
+        total_clustered_population
+    )
+
+
+  ## Population-weighted goodness-of-fit metrics ####
+
+  overall_pseudo_r2 <-
+    weighted_multivariate_r_squared(
+      x = tract_clusters.df %>%
+        select(
+          nearest_distance_z,
+          pharmacy_scarcity_z
+        ),
+
+      group =
+        tract_clusters.df$cluster,
+
+      weights =
+        tract_clusters.df$population_weight
+    )
+
+
+  nearest_distance_r2 <- weighted_r_squared(
+    x =
+      tract_clusters.df$nearest_distance_z,
+
+    group =
+      tract_clusters.df$cluster,
+
+    weights =
+      tract_clusters.df$population_weight
+  )
+
+
+  pharmacy_count_r2 <- weighted_r_squared(
+    x =
+      tract_clusters.df$pharmacy_scarcity_z,
+
+    group =
+      tract_clusters.df$cluster,
+
+    weights =
+      tract_clusters.df$population_weight
+  )
+
+
+  cluster_populations <- tapply(
+    tract_clusters.df$population_weight,
+    tract_clusters.df$cluster,
+    sum,
+    na.rm = TRUE
+  )
+
+
+  fit_metrics.df <- tibble::tibble(
+    density_specification =
+      scheme_label,
+
+    n_cells_clustered = sum(
+      !is.na(
+        cell_profiles.df$cluster
+      )
+    ),
+
+    n_tracts_clustered = nrow(
+      tract_clusters.df
+    ),
+
+    population_clustered = sum(
+      tract_clusters.df$population_weight,
+      na.rm = TRUE
+    ),
+
+    overall_pseudo_r2 =
+      overall_pseudo_r2,
+
+    nearest_distance_r2 =
+      nearest_distance_r2,
+
+    pharmacy_count_r2 =
+      pharmacy_count_r2,
+
+    smallest_cluster_population = min(
+      cluster_populations
+    ),
+
+    largest_cluster_population_share = max(
+      cluster_populations
+    ) /
+      sum(
+        cluster_populations
+      )
+  )
+
+
+  list(
+    scheme_label =
+      scheme_label,
+
+    analysis_data =
+      analysis_data.df,
+
+    cell_profiles =
+      cell_profiles.df,
+
+    tract_clusters =
+      tract_clusters.df,
+
+    cluster_summary =
+      cluster_summary.df,
+
+    fit_metrics =
+      fit_metrics.df
+  )
+}
+
+
+### Run the <1000 / 1000–3000 / >3000 specification ####
+
+density_1000_3000_vNetMiles.results <- run_density_scheme_vNetMiles(
+  data = tract_compare.df,
+  scheme = "1000_3000",
+  scheme_label = "<1000 / 1000–3000 / >3000"
+)
+```
+
+```{r}
+#| label: what_states
+#| messages: false
+#| warning: false
+#| include: false
+#| eval: false
+
+names(density_1000_3000_vNetMiles.results)
+nrow(density_1000_3000_vNetMiles.results$analysis_data)
+names(density_1000_3000_vNetMiles.results$analysis_data)
+names(density_1000_3000_vNetMiles.results$tract_clusters)
+nrow(density_1000_3000_vNetMiles.results$tract_clusters)
+
+states_look.df <- dplyr::filter(tract_compare.df, dev_class %in% c("urban", "suburban") & secondary_ruca %in% c(10.0))
+
+table(substr(states_look.df$GEOID, 1, 2))
+
+results_merge.df <- density_1000_3000_vNetMiles.results$tract_clusters[,c("GEOID", "cluster")]
+data.table::setnames(results_merge.df, "cluster", "netDist_cluster")
+
+tract_compare.df <- merge(
+  tract_compare.df, results_merge.df,
+  by = "GEOID",
+  all.x = T, all.y = F
+  )
+
+```
+
+
+
+```{r}
+#| label: display-function_vNetMiles
+#| echo: false
+#| include: false
+#| warning: false
+#| message: false
+
+make_density_display_vNetMiles <- function(
+  results,
+  plot_title
+) {
+  ## Population-weighted access-profile plot ####
+
+  access_plot <- results$cell_profiles %>%
+    filter(
+      !is.na(cluster)
+    ) %>%
+    ggplot2::ggplot(
+      ggplot2::aes(
+        x = median_count_in_10mi_drive,
+        y = median_nearest_miles,
+        color = cluster,
+        size = population_complete
+      )
+    ) +
+    ggplot2::geom_point(
+      alpha = 0.8
+    ) +
+    ggplot2::geom_text(
+      ggplot2::aes(
+        label = secondary_density_cell
+      ),
+      check_overlap = TRUE,
+      vjust = -0.8,
+      size = 3,
+      show.legend = FALSE
+    ) +
+    # ggplot2::scale_size_area(
+    #   max_size = 10,
+    #   labels = scales::label_number(
+    #     scale_cut = scales::cut_short_scale()
+    #   )
+    # ) +
+    ggplot2::scale_size_area(
+      max_size = 10,
+      labels = scales::label_number(
+        scale_cut = scales::cut_short_scale()
+      )
+    ) +
+    # Explicit colors
+    ggplot2::scale_color_manual(
+      values = urbanicity_colors,
+      breaks = names(urbanicity_colors),
+      drop = FALSE
+    ) +
+    ggplot2::labs(
+      title = plot_title,
+      subtitle = paste(
+        "Point size represents the population with complete access data.",
+        "Cells are grouped using population-weighted Ward clustering."
+      ),
+      x = paste(
+        "Population-weighted median pharmacies",
+        "within 10 miles"
+      ),
+      y = paste(
+        "Population-weighted median road-network distance",
+        "to the nearest pharmacy (miles)"
+      ),
+      color = "Candidate category",
+      size = "Population",
+      caption = paste(
+        "Lower-right cells generally have better pharmacy access;",
+        "upper-left cells generally have poorer access."
+      )
+    ) +
+    ggplot2::theme_minimal() +
+    ggplot2::theme(
+      panel.grid.minor =
+        ggplot2::element_blank(),
+
+      legend.position =
+        "bottom"
+    )
+
+
+  ## Cell-level crosswalk ####
+
+  cell_table <- results$cell_profiles %>%
+    select(
+      secondary_density_cell,
+      n_tracts,
+      n_complete,
+      population_complete,
+      median_nearest_miles,
+      median_count_in_10mi_drive,
+      cluster
+    ) %>%
+    gt::gt() %>%
+    gt::tab_header(
+      title = paste(
+        results$scheme_label,
+        "population-weighted cell assignments"
+      )
+    ) %>%
+    gt::cols_label(
+      secondary_density_cell =
+        "Secondary RUCA × density cell",
+
+      n_tracts =
+        "All tracts",
+
+      n_complete =
+        "Complete tracts",
+
+      population_complete =
+        "Population represented",
+
+      median_nearest_miles =
+        "median nearest-pharmacy distance (miles)",
+
+      median_count_in_10mi_drive =
+        "median pharmacies within 10 miles",
+
+      cluster =
+        "Three-category solution"
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        n_tracts,
+        n_complete,
+        population_complete
+      ),
+      decimals = 0,
+      use_seps = TRUE
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        median_nearest_miles,
+        median_count_in_10mi_drive
+      ),
+      decimals = 2,
+      use_seps = TRUE
+    ) %>%
+    gt::sub_missing(
+      missing_text = "—"
+    ) %>%
+    gt::tab_style(
+      style = gt::cell_text(
+        whitespace = "nowrap"
+      ),
+      locations = gt::cells_body(
+        columns = c(
+          secondary_density_cell,
+          cluster
+        )
+      )
+    ) %>%
+    gt::opt_row_striping() %>%
+    gt::tab_options(
+      table.width = gt::pct(100),
+      table.layout = "auto",
+      table.font.size = gt::px(10),
+      data_row.padding = gt::px(3)
+    )
+
+
+  ## Category summaries ####
+
+  cluster_table <- results$cluster_summary %>%
+    gt::gt(
+      rowname_col = "cluster"
+    ) %>%
+    gt::tab_header(
+      title =
+        "access profiles of the three categories"
+    ) %>%
+    gt::cols_label(
+      n_cells =
+        "RUCA-density cells",
+
+      n_tracts =
+        "Complete tracts",
+
+      population =
+        "Population",
+
+      population_share =
+        "Population share",
+
+      median_nearest_miles =
+        "median nearest-pharmacy distance (miles)",
+
+      median_count_in_10mi_drive =
+        "median pharmacies within 10 miles"
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        n_cells,
+        n_tracts,
+        population
+      ),
+      decimals = 0,
+      use_seps = TRUE
+    ) %>%
+    gt::fmt_percent(
+      columns = population_share,
+      decimals = 1
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        median_nearest_miles,
+        median_count_in_10mi_drive
+      ),
+      decimals = 2,
+      use_seps = TRUE
+    ) %>%
+    gt::opt_row_striping() %>%
+    gt::tab_options(
+      table.width = gt::pct(100),
+      table.font.size = gt::px(11),
+      data_row.padding = gt::px(4)
+    )
+
+
+  ## Population-weighted goodness-of-fit metrics ####
+
+  fit_table <- results$fit_metrics %>%
+    gt::gt() %>%
+    gt::tab_header(
+      title =
+        "Three-category goodness of fit"
+    ) %>%
+    gt::cols_label(
+      density_specification =
+        "Density specification",
+
+      n_cells_clustered =
+        "Cells",
+
+      n_tracts_clustered =
+        "Tracts",
+
+      population_clustered =
+        "Population",
+
+      overall_pseudo_r2 =
+        "overall pseudo-R²",
+
+      nearest_distance_r2 =
+        "nearest-distance R²",
+
+      pharmacy_count_r2 =
+        "pharmacy-count R²",
+
+      smallest_cluster_population =
+        "Smallest category population",
+
+      largest_cluster_population_share =
+        "Largest category population share"
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        overall_pseudo_r2,
+        nearest_distance_r2,
+        pharmacy_count_r2
+      ),
+      decimals = 3
+    ) %>%
+    gt::fmt_number(
+      columns = c(
+        n_cells_clustered,
+        n_tracts_clustered,
+        population_clustered,
+        smallest_cluster_population
+      ),
+      decimals = 0,
+      use_seps = TRUE
+    ) %>%
+    gt::fmt_percent(
+      columns =
+        largest_cluster_population_share,
+      decimals = 1
+    ) %>%
+    gt::tab_options(
+      table.width = gt::pct(100),
+      table.font.size = gt::px(11)
+    )
+
+
+  ## Return objects for top-level Quarto rendering ####
+
+  list(
+    access_plot = access_plot,
+    cell_table = cell_table,
+    cluster_table = cluster_table,
+    fit_table = fit_table
+  )
+}
+```
+
+##### Access plot
+
+```{r}
+#| label: display-density-1000-3000_vNetMiles
+#| echo: false
+#| warning: false
+#| message: false
+#| fig-width: 11
+#| fig-height: 8
+
+density_1000_3000_vNetMiles.display <- make_density_display_vNetMiles(
+  results =
+    density_1000_3000_vNetMiles.results,
+
+  plot_title =
+    paste(
+      "Population-weighted access profiles using the",
+      "1,000–3,000 middle-density category"
+    )
+)
+
+density_1000_3000_vNetMiles.display$access_plot
+```
+
+##### Category assignment table
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+density_1000_3000_vNetMiles.display$cell_table
+```
+
+##### Population breakdown 1000 -- 3000 {#pop-breakdown-1000-3000_vNetMiles}
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+density_1000_3000_vNetMiles.display$cluster_table
+
+```
+
+##### Goodness of fit {#goodness_vNetMiles}
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+density_1000_3000_vNetMiles.display$fit_table
+```
+
+##### Categorizations
+
+```{r}
+#| echo: false
+#| warning: false
+ruca_density_table <- make_ruca_density_table(
+  results = density_1000_3000_vNetMiles.results,
+  colors = urbanicity_colors
+)
+
+ruca_density_table
+
+```
+
+## Detailed percentiles
+
+### 1000 -- 3000 Middle population density category {#v1000to3000_percentiles}
+
+Using 1000-3000 the middle population density category, based on the analysis [here](#used-categories)
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+# unique(density_1000_3000.results$tract_clusters$cluster)
+
+tract_metrics_long_v2.df <- merge(
+  tract_metrics_long.df, density_1000_3000.results$tract_clusters[, c("GEOID", "cluster")],
+  by = "GEOID",
+  all.x = T, all.y = F)
+
+
+new_class_summary.df <- tract_metrics_long_v2.df %>%
+  filter(
+    !is.na(dev_class)
+  ) %>%
+  summarize_metrics(
+    group_vars = "cluster"
+  )
+
+make_metric_table(
+  summary_data = new_class_summary.df,
+  title = "Pharmacy-distance metrics by development class",
+  group_col = "metric",
+  row_col = "cluster"
+)
+
+```
+
+### 1000 -- 5000 Middle population density category {#v1000to5000_percentiles}
+
+Using 1000-3000 the middle population density category, based on the analysis [here](#used-categories)
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+# unique(density_1000_3000.results$tract_clusters$cluster)
+
+tract_metrics_long_v2.df <- merge(
+  tract_metrics_long_v2.df, density_1000_5000.results$tract_clusters[, c("GEOID", "cluster")],
+  by = "GEOID",
+  all.x = T, all.y = F,
+  suffixes = c("", "_5k"))
+
+
+new_class_summary.df <- tract_metrics_long_v2.df %>%
+  filter(
+    !is.na(dev_class)
+  ) %>%
+  summarize_metrics(
+    group_vars = "cluster_5k"
+  )
+
+make_metric_table(
+  summary_data = new_class_summary.df,
+  title = "Pharmacy-distance metrics by development class",
+  group_col = "metric",
+  row_col = "cluster_5k"
+)
+
+```
+
+### 1000 -- 3000 Middle population density category & Pharmacies in 10 miles (road network) {#v1000to3000_percentiles_vNetMiles}
+
+Using 1000-3000 the middle population density category, from [clustering analysis]{#network-miles-count} that used road-network distance to nearest and pharmacies within 10 miles road network distance.
+
+```{r}
+#| label: percentiles_vNetMiles
+#| echo: false
+#| warning: false
+#| message: false
+
+# unique(density_1000_3000.results$tract_clusters$cluster)
+
+data.table::setnames(density_1000_3000_vNetMiles.results$tract_clusters, "cluster", "netDist_cluster")
+
+tract_metrics_long_v2.df <- merge(
+  tract_metrics_long_v2.df, density_1000_3000_vNetMiles.results$tract_clusters[, c("GEOID", "netDist_cluster")],
+  by = "GEOID",
+  all.x = T, all.y = F)
+
+
+new_class_summary_vNetMiles.df <- tract_metrics_long_v2.df %>%
+  filter(
+    !is.na(netDist_cluster)
+  ) %>%
+  summarize_metrics(
+    group_vars = "netDist_cluster"
+  )
+
+make_metric_table(
+  summary_data = new_class_summary_vNetMiles.df,
+  title = "Pharmacy-distance metrics by development class",
+  group_col = "metric",
+  row_col = "netDist_cluster"
+)
+
+```
+
+
+## Distances
+### With new clustering (1000 -- 3000 middle ppsm category) {#v1000to3000_distanceCuts}
+#### PW miles (PSA paper)
+
+This is the definition that takes a measure at each census block-group within a tract, and for the tract, takes a population-weighted average distance.
+
+```{r}
+#| label: distances_original_clustering
+#| echo: false
+#| warning: false
+#| message: false
+
+names(tract_metrics_long_v2.df)
+
+metrics.vec <- unique(tract_metrics_long_v2.df$metric)
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("PW miles (PSA paper)"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cluster) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+
+#### PW centroid miles
+
+This is simply measured from the population-weighted centroid.
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("PW centroid miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cluster) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum driving miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum driving miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cluster) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum driving minutes
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum driving minutes"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cluster) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '1 minutes' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '5 minutes' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 minutes' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 minutes' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+      '20 minutes' = paste0(sum(value > 20, na.rm = T), " (", round(sum(value > 20, na.rm = T) / total*100, 1), "%)" ),
+      '30 minutes' = paste0(sum(value > 30, na.rm = T), " (", round(sum(value > 30, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum walking miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum walking miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cluster) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+
+#### Minimum walking minutes
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum walking minutes"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cluster) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '1 minutes' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '5 minutes' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 minutes' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 minutes' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+      '20 minutes' = paste0(sum(value > 20, na.rm = T), " (", round(sum(value > 20, na.rm = T) / total*100, 1), "%)" ),
+      '30 minutes' = paste0(sum(value > 30, na.rm = T), " (", round(sum(value > 30, na.rm = T) / total*100, 1), "%)" ),
+      '60 minutes' = paste0(sum(value > 60, na.rm = T), " (", round(sum(value > 60, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Counts of pharmacies within road-network threshold distances
+
+```{r}
+
+urban_categories_1000to3000.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum walking minutes") & !is.na(cluster))
+# names(urban_categories_1000to3000.df)
+# names(tract_compare.df)
+# unique(urban_categories_1000to3000.df$cluster)
+
+urban_categories_1000to3000.df <- urban_categories_1000to3000.df[, c("GEOID", "cluster")]
+
+urban_categories_1000to3000.df <- merge(
+  urban_categories_1000to3000.df, tract_compare.df[
+    ,c(
+      "GEOID", 
+      "total_estimate",
+      "count_in_0p5mi_drive", 
+      "count_in_1mi_drive",
+      "count_in_2mi_drive",
+      "count_in_4mi_drive",
+      "count_in_5mi_drive",
+      "count_in_10mi_drive",
+      "count_in_12mi_drive"
+      )
+    ]
+)
+
+urban_categories_1000to3000.sum <- urban_categories_1000to3000.df %>%
+  group_by(cluster) %>%
+  summarize(
+    "0.5 miles" = median(ifelse(is.na(count_in_0p5mi_drive), 0, count_in_0p5mi_drive), na.rm = T),
+    "1 mile" = median(ifelse(is.na(count_in_1mi_drive), 0, count_in_1mi_drive), na.rm = T),
+    "2 miles" = median(ifelse(is.na(count_in_2mi_drive), 0, count_in_2mi_drive), na.rm = T),
+    "4 miles" = median(ifelse(is.na(count_in_4mi_drive), 0, count_in_4mi_drive), na.rm = T),
+    "5 miles" = median(ifelse(is.na(count_in_5mi_drive), 0, count_in_5mi_drive), na.rm = T),
+    "10 miles" = median(ifelse(is.na(count_in_10mi_drive), 0, count_in_10mi_drive), na.rm = T),
+    "12 miles" = median(ifelse(is.na(count_in_12mi_drive), 0, count_in_12mi_drive), na.rm = T),
+  )
+
+urban_categories_1000to3000.sum |> gt::gt()
+
+```
+
+### With new clustering (1000 -- 5000 middle ppsm category) {#v1000to5000_distanceCuts}
+#### PW miles (PSA paper)
+
+This is the definition that takes a measure at each census block-group within a tract, and for the tract, takes a  average distance.
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+metrics.vec <- unique(tract_metrics_long_v2.df$metric)
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("PW miles (PSA paper)"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cluster_5k) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+
+#### PW centroid miles
+
+This is simply the distance to the nearest pharmacy from the population-weighted centroid of the tract.
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("PW centroid miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cluster_5k) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum driving miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum driving miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cluster_5k) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum driving minutes
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum driving minutes"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cluster_5k) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '1 minutes' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '5 minutes' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 minutes' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 minutes' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+      '20 minutes' = paste0(sum(value > 20, na.rm = T), " (", round(sum(value > 20, na.rm = T) / total*100, 1), "%)" ),
+      '30 minutes' = paste0(sum(value > 30, na.rm = T), " (", round(sum(value > 30, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum walking miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum walking miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cluster_5k) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+
+#### Minimum walking minutes
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum walking minutes"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cluster_5k) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '1 minutes' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '5 minutes' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 minutes' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 minutes' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+      '20 minutes' = paste0(sum(value > 20, na.rm = T), " (", round(sum(value > 20, na.rm = T) / total*100, 1), "%)" ),
+      '30 minutes' = paste0(sum(value > 30, na.rm = T), " (", round(sum(value > 30, na.rm = T) / total*100, 1), "%)" ),
+      '60 minutes' = paste0(sum(value > 60, na.rm = T), " (", round(sum(value > 60, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+### With new clustering using Pharmacies in 10 Miles network {#v1000to3000_distanceCuts_vNetMiles}
+#### PW miles (PSA paper)
+
+This is the definition that takes a measure at each census block-group within a tract, and for the tract, takes a population-weighted average distance.
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+metrics.vec <- unique(tract_metrics_long_v2.df$metric)
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("PW miles (PSA paper)"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  filter(!is.na(netDist_cluster)) %>%
+  group_by(netDist_cluster) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+
+#### PW centroid miles
+
+This is simply measured from the population-weighted centroid.
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("PW centroid miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  filter(!is.na(netDist_cluster)) %>%
+  group_by(netDist_cluster) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum driving miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum driving miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  filter(!is.na(netDist_cluster)) %>%
+  group_by(netDist_cluster) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum driving minutes
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum driving minutes"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  filter(!is.na(netDist_cluster)) %>%
+  group_by(netDist_cluster) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '1 minutes' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '5 minutes' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 minutes' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 minutes' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+      '20 minutes' = paste0(sum(value > 20, na.rm = T), " (", round(sum(value > 20, na.rm = T) / total*100, 1), "%)" ),
+      '30 minutes' = paste0(sum(value > 30, na.rm = T), " (", round(sum(value > 30, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum walking miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum walking miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  filter(!is.na(netDist_cluster)) %>%
+  group_by(netDist_cluster) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+
+#### Minimum walking minutes
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum walking minutes"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  filter(!is.na(netDist_cluster)) %>%
+  group_by(netDist_cluster) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '1 minutes' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '5 minutes' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 minutes' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 minutes' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+      '20 minutes' = paste0(sum(value > 20, na.rm = T), " (", round(sum(value > 20, na.rm = T) / total*100, 1), "%)" ),
+      '30 minutes' = paste0(sum(value > 30, na.rm = T), " (", round(sum(value > 30, na.rm = T) / total*100, 1), "%)" ),
+      '60 minutes' = paste0(sum(value > 60, na.rm = T), " (", round(sum(value > 60, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Counts of pharmacies within road-network threshold distances
+
+```{r}
+
+urban_categories_1000to3000.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum walking minutes") & !is.na(netDist_cluster))
+# names(urban_categories_1000to3000.df)
+# names(tract_compare.df)
+# unique(urban_categories_1000to3000.df$cluster)
+
+urban_categories_1000to3000.df <- urban_categories_1000to3000.df[, c("GEOID", "netDist_cluster")]
+
+urban_categories_1000to3000.df <- merge(
+  urban_categories_1000to3000.df, tract_compare.df[
+    ,c(
+      "GEOID", 
+      "total_estimate",
+      "count_in_0p5mi_drive", 
+      "count_in_1mi_drive",
+      "count_in_2mi_drive",
+      "count_in_4mi_drive",
+      "count_in_5mi_drive",
+      "count_in_10mi_drive",
+      "count_in_12mi_drive"
+      )
+    ]
+)
+
+urban_categories_1000to3000.sum <- urban_categories_1000to3000.df %>%
+  group_by(netDist_cluster) %>%
+  summarize(
+    "0.5 miles" = matrixStats::weightedMedian(ifelse(is.na(count_in_0p5mi_drive), 0, count_in_0p5mi_drive), w = total_estimate, na.rm = T),
+    "1 mile" = matrixStats::weightedMedian(ifelse(is.na(count_in_1mi_drive), 0, count_in_1mi_drive), w = total_estimate, na.rm = T),
+    "2 miles" = matrixStats::weightedMedian(ifelse(is.na(count_in_2mi_drive), 0, count_in_2mi_drive), w = total_estimate, na.rm = T),
+    "4 miles" = matrixStats::weightedMedian(ifelse(is.na(count_in_4mi_drive), 0, count_in_4mi_drive), w = total_estimate, na.rm = T),
+    "5 miles" = matrixStats::weightedMedian(ifelse(is.na(count_in_5mi_drive), 0, count_in_5mi_drive), w = total_estimate, na.rm = T),
+    "10 miles" = matrixStats::weightedMedian(ifelse(is.na(count_in_10mi_drive), 0, count_in_10mi_drive), w = total_estimate, na.rm = T),
+    "12 miles" = matrixStats::weightedMedian(ifelse(is.na(count_in_12mi_drive), 0, count_in_12mi_drive), w = total_estimate, na.rm = T),
+  )
+
+urban_categories_1000to3000.sum |> gt::gt()
+
+```
+
+
+
+### Population density cutoffs (PSA Paper)
+#### PW miles (PSA paper)
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+metrics.vec <- unique(tract_metrics_long_v2.df$metric)
+# names(tract_metrics_long_v2.df)
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("PW miles (PSA paper)"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(dev_class) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+
+#### PW centroid miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("PW centroid miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(dev_class) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum driving miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum driving miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(dev_class) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum driving minutes
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum driving minutes"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(dev_class) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '1 minutes' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '5 minutes' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 minutes' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 minutes' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+      '20 minutes' = paste0(sum(value > 20, na.rm = T), " (", round(sum(value > 20, na.rm = T) / total*100, 1), "%)" ),
+      '30 minutes' = paste0(sum(value > 30, na.rm = T), " (", round(sum(value > 30, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum walking miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum walking miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(dev_class) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+
+#### Minimum walking minutes
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum walking minutes"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(dev_class) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '1 minutes' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '5 minutes' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 minutes' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 minutes' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+      '20 minutes' = paste0(sum(value > 20, na.rm = T), " (", round(sum(value > 20, na.rm = T) / total*100, 1), "%)" ),
+      '30 minutes' = paste0(sum(value > 30, na.rm = T), " (", round(sum(value > 30, na.rm = T) / total*100, 1), "%)" ),
+      '60 minutes' = paste0(sum(value > 60, na.rm = T), " (", round(sum(value > 60, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+### Secondary RUCAs
+#### PW miles (PSA paper)
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+metrics.vec <- unique(tract_metrics_long_v2.df$metric)
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("PW miles (PSA paper)"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(secondary_ruca) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+
+#### PW centroid miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("PW centroid miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(secondary_ruca) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum driving miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum driving miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(secondary_ruca) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum driving minutes
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum driving minutes"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(secondary_ruca) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '1 minutes' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '5 minutes' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 minutes' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 minutes' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+      '20 minutes' = paste0(sum(value > 20, na.rm = T), " (", round(sum(value > 20, na.rm = T) / total*100, 1), "%)" ),
+      '30 minutes' = paste0(sum(value > 30, na.rm = T), " (", round(sum(value > 30, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum walking miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum walking miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(secondary_ruca) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+
+#### Minimum walking minutes
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum walking minutes"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(secondary_ruca) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '1 minutes' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '5 minutes' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 minutes' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 minutes' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+      '20 minutes' = paste0(sum(value > 20, na.rm = T), " (", round(sum(value > 20, na.rm = T) / total*100, 1), "%)" ),
+      '30 minutes' = paste0(sum(value > 30, na.rm = T), " (", round(sum(value > 30, na.rm = T) / total*100, 1), "%)" ),
+      '60 minutes' = paste0(sum(value > 60, na.rm = T), " (", round(sum(value > 60, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+
+### Core-based Statistical Areas {#cbsa-cutoffs}
+#### Population breakdown {#cbsa-population-breakdown}
+
+```{r}
+#| label: cbsa-population-breakdown
+#| echo: false
+#| warning: false
+#| message: false
+
+cbsa_total_tracts <- sum(!is.na(tract_compare.df$cbsa_urban))
+cbsa_total_pop <- sum(ifelse(!is.na(tract_compare.df$cbsa_urban), tract_compare.df$total_estimate, 0), na.rm = T)
+
+pop_summary.df <- tract_compare.df
+
+# get labels for cbsa_urban
+# pop_summary.df$cbsa_urban_labs <- ifelse(pop_summary.df$cbsa_urban %in% 1, "Metro Central", NA)
+# pop_summary.df$cbsa_urban_labs <- ifelse(pop_summary.df$cbsa_urban %in% 2, "Other Metro or Micro", pop_summary.df$cbsa_urban_labs)
+# pop_summary.df$cbsa_urban_labs <- ifelse(pop_summary.df$cbsa_urban %in% 3, "Not CBSA", pop_summary.df$cbsa_urban_labs)
+pop_summary.df$cbsa_urban_labs <- factor(
+  pop_summary.df$cbsa_urban,
+  levels = c(
+    1,2,3
+    ),
+  labels = c(
+    "Metro Central",
+    "Other Metro or Micro",
+    "Not CBSA"
+    )
+  )
+
+pop_summary.df <- pop_summary.df %>%
+  group_by(cbsa_urban_labs) %>%
+  summarise(
+    total_tracts = sum(!is.na(cbsa_urban_labs), na.rm = T),
+    pct_tracts = paste0(round(total_tracts / cbsa_total_tracts * 100, 1), "%"),
+    total_population = sum(total_estimate, na.rm = T),
+    pct_population = paste0(round(total_population / cbsa_total_pop * 100, 1), "%")
+  )
+
+pop_summary.df |> gt::gt()
+
+```
+
+#### PW miles (PSA paper)
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+metrics.vec <- unique(tract_metrics_long_v2.df$metric)
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("PW miles (PSA paper)"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cbsa_urban) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+
+#### PW centroid miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("PW centroid miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cbsa_urban) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum driving miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum driving miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cbsa_urban) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum driving minutes
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum driving minutes"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cbsa_urban) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '1 minutes' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '5 minutes' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 minutes' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 minutes' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+      '20 minutes' = paste0(sum(value > 20, na.rm = T), " (", round(sum(value > 20, na.rm = T) / total*100, 1), "%)" ),
+      '30 minutes' = paste0(sum(value > 30, na.rm = T), " (", round(sum(value > 30, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+#### Minimum walking miles
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum walking miles"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cbsa_urban) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '0.5 miles' = paste0(sum(value > 0.5, na.rm = T), " (", round(sum(value > 0.5, na.rm = T) / total*100, 1), "%)" ),
+      '1 mile' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '2 miles' = paste0(sum(value > 2, na.rm = T), " (", round(sum(value > 2, na.rm = T) / total*100, 1), "%)" ),
+      '4 miles' = paste0(sum(value > 4, na.rm = T), " (", round(sum(value > 4, na.rm = T) / total*100, 1), "%)" ),
+      '5 miles' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 miles' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 miles' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+
+#### Minimum walking minutes
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+psa_pw_miles.df <- dplyr::filter(tract_metrics_long_v2.df, metric %in% c("Minimum walking minutes"))
+
+psa_summary.df <- psa_pw_miles.df %>%
+  group_by(cbsa_urban) %>%
+    summarise(
+      total = sum(!is.na(value)),
+      '1 minutes' = paste0(sum(value > 1, na.rm = T), " (", round(sum(value > 1, na.rm = T) / total*100, 1), "%)" ),
+      '5 minutes' = paste0(sum(value > 5, na.rm = T), " (", round(sum(value > 5, na.rm = T) / total*100, 1), "%)" ),
+      '10 minutes' = paste0(sum(value > 10, na.rm = T), " (", round(sum(value > 10, na.rm = T) / total*100, 1), "%)" ),
+      '15 minutes' = paste0(sum(value > 15, na.rm = T), " (", round(sum(value > 15, na.rm = T) / total*100, 1), "%)" ),
+      '20 minutes' = paste0(sum(value > 20, na.rm = T), " (", round(sum(value > 20, na.rm = T) / total*100, 1), "%)" ),
+      '30 minutes' = paste0(sum(value > 30, na.rm = T), " (", round(sum(value > 30, na.rm = T) / total*100, 1), "%)" ),
+      '60 minutes' = paste0(sum(value > 60, na.rm = T), " (", round(sum(value > 60, na.rm = T) / total*100, 1), "%)" ),
+    )
+
+psa_summary.df |> gt::gt()
+
+```
+
+## Comparing population-weighting approaches {#weighting_approach}
+
+There are two approaches we have use to account for the uneven distribution of the population within a census tract
+
+- **Population-weighted average of the distance between census block group and its nearest pharmacy:** This was how we calculated distance in the pharmacy deserts tool and the PSA paper. For each tract, we take the distance to nearest pharmacy within each census block group's (CBG's) population-weighted centroid, then we get a an average for the tract weighted by the CBG population.
+- **Distance to nearest pharmacy from tract population-weighted centroid:** Here, we simply take a single measure from a tract's single, population-weighted centroid.
+
+There are scenarios in each where they might provide a better measure of the tract as a whole compared to the other. While a more in-depth analysis of each might shed light on which is more often better - a preliminary question is whether the differences are even big enough to spend time on this, particularly when measuring the first option is more complex and increases computational expense approximately three-fold.
+
+To answer this preliminary question - I provide measures within Illinois for geodesic distance, road network distance, and calculated time. For each, I include calculations based on Population-Weighted average CBG distance to nearest pharmacy compared to distance to nearest pharmacy from tract population-weighted centroid for each.
+
+
+```{r}
+#| label: il_data_prep
+#| include: false
+
+library(tidycensus)
+
+## get population-weighted osrm time / distances
+il_bg_pop <- tidycensus::get_acs(
+  geography = "block group",
+  variables = c(total_population = "B01003_001"),
+  state = "IL",
+  # county = "Cook",
+  survey = "acs5",
+  year = 2022
+)
+
+## get cbg:pharmacy pairs with distance
+cbgPharm_driving.dt <- readRDS(file.path(scratch_dir, "Data", "Geo", "USA", "network_distances", "cbg_pharmacies_within60_or_nearest20_driving", "cbg_pharmacies_within60_or_nearest20_driving.rds"))
+
+# names(cbgPharm_driving.dt)
+# names(il_bg_pop)
+
+cbgPharm_driving.dt <- merge(
+  cbgPharm_driving.dt, il_bg_pop[,c("GEOID", "estimate")],
+  by.x = "cbg_geoid", by.y = "GEOID",
+  all.x = T, all.y = F
+)
+
+# names(cbgPharm_driving.dt)
+
+# nearest pharmacy per cbg
+cbgPharm_nearest.dt <- cbgPharm_driving.dt[
+  ,
+  .(
+    distance_driving_meters = if (
+      any(is.finite(distance_driving_meters))
+    ) {
+      min(
+        distance_driving_meters[
+          is.finite(distance_driving_meters)
+        ]
+      )
+    } else {
+      NA_real_
+    },
+
+    time_driving_min = if (
+      any(is.finite(time_driving_min))
+    ) {
+      min(
+        time_driving_min[
+          is.finite(time_driving_min)
+        ]
+      )
+    } else {
+      NA_real_
+    }
+  ),
+  by = .(
+    cbg_geoid,
+    tract_geoid20,
+    estimate
+  )
+]
+
+# get tract-level population-weighted estimates
+tractPharm_driving.dt <- cbgPharm_nearest.dt[
+  ,
+  .(
+    population = sum(
+      estimate,
+      na.rm = TRUE
+    ),
+
+    distance_driving_meters_pw = weighted.mean(
+      distance_driving_meters,
+      w = estimate,
+      na.rm = TRUE
+    ),
+
+    time_driving_min_pw = weighted.mean(
+      time_driving_min,
+      w = estimate,
+      na.rm = TRUE
+    )
+  ),
+  by = tract_geoid20
+]
+
+# Restrict existing long-format data to Illinois
+il_tract_geoids.df <- tractPharm_driving.dt %>%
+  as.data.frame() %>%
+  transmute(
+    GEOID = as.character(tract_geoid20)
+  ) %>%
+  distinct()
+
+
+il_tract_metrics_long_v2.df <- tract_metrics_long_v2.df %>%
+  mutate(
+    GEOID = as.character(GEOID)
+  ) %>%
+  semi_join(
+    il_tract_geoids.df,
+    by = "GEOID"
+  )
+
+## Save current metric ordering before adding new metrics --------------------
+
+old_metric_levels <- if (
+  is.factor(il_tract_metrics_long_v2.df$metric)
+) {
+  levels(il_tract_metrics_long_v2.df$metric)
+} else {
+  unique(
+    as.character(
+      il_tract_metrics_long_v2.df$metric
+    )
+  )
+}
+
+
+## Create one-row-per-tract template of the non-metric variables --------------
+
+il_tract_template.df <- il_tract_metrics_long_v2.df %>%
+  select(
+    -metric_id,
+    -metric,
+    -value
+  ) %>%
+  distinct(
+    GEOID,
+    .keep_all = TRUE
+  )
+
+
+## Prep new population-weighted CBG metrics in same long format ---------------
+##
+## Keep tractPharm_driving.dt distance in meters, but convert to miles here
+## so that the new road-network metric is directly comparable with the
+## existing mile-based metrics and their tables.
+
+il_pw_cbg_metrics.df <- tractPharm_driving.dt %>%
+  as.data.frame() %>%
+  transmute(
+    GEOID = as.character(tract_geoid20),
+
+    pw_cbg_drive_miles =
+      distance_driving_meters_pw / 1609.344,
+
+    pw_cbg_drive_min =
+      time_driving_min_pw
+  ) %>%
+  pivot_longer(
+    cols = c(
+      pw_cbg_drive_miles,
+      pw_cbg_drive_min
+    ),
+    names_to = "metric_id",
+    values_to = "value"
+  ) %>%
+  mutate(
+    metric = case_when(
+      metric_id == "pw_cbg_drive_miles" ~
+        "PW CBG driving miles",
+
+      metric_id == "pw_cbg_drive_min" ~
+        "PW CBG driving minutes"
+    )
+  ) %>%
+  left_join(
+    il_tract_template.df,
+    by = "GEOID"
+  )
+
+
+## Append new metrics to existing Illinois long-format dataset -------------
+
+il_tract_metrics_long_v2.df <- bind_rows(
+  il_tract_metrics_long_v2.df %>%
+    mutate(
+      metric = as.character(metric)
+    ),
+
+  il_pw_cbg_metrics.df
+) %>%
+  mutate(
+    metric = factor(
+      metric,
+      levels = c(
+        old_metric_levels,
+        "PW CBG driving miles",
+        "PW CBG driving minutes"
+      )
+    )
+  )
+
+
+il_comparison_metrics <- c(
+  "PW miles (PSA paper)",
+  "PW centroid miles",
+  "PW CBG driving miles",
+  "Minimum driving miles",
+  "PW CBG driving minutes",
+  "Minimum driving minutes"
+)
+
+il_comparison.df <- il_tract_metrics_long_v2.df %>%
+  filter(
+    metric %in% il_comparison_metrics
+  )
+
+```
+
+### By Secondary RUCA
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+# il_tract_ruca.df <- dplyr::filter(tract_ruca.df, substr(tract_fips20, 1, 5) %in% "17031")
+
+il_secondary_ruca_summary.df <- il_comparison.df %>%
+  filter(
+    !is.na(secondary_ruca),
+    metric %in% il_comparison_metrics
+  ) %>%
+  summarize_metrics(
+    group_vars = "secondary_ruca"
+  )
+
+make_metric_table(
+  summary_data = il_secondary_ruca_summary.df,
+  title = "Illinois comparison of pharmacy-distance methods by secondary RUCA code",
+  group_col = "metric",
+  row_col = "secondary_ruca"
+)
+
+```
+
+
+### By population density
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+il_secondary_devclass_summary.df <- il_tract_metrics_long_v2.df %>%
+  filter(
+    !is.na(dev_class),
+    metric %in% il_comparison_metrics
+  ) %>%
+  summarize_metrics(
+    group_vars = "dev_class"
+  )
+
+make_metric_table(
+  summary_data = il_secondary_devclass_summary.df,
+  title = "Illinois comparison of pharmacy-distance methods by population density catgory (<1000 = Rural, 1000 -- 3000 = Suburban)",
+  group_col = "metric",
+  row_col = "dev_class"
+)
+
+```
+
+
+### By updated urbanicity approach
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+il_netDist_cluster_summary.df <- il_tract_metrics_long_v2.df %>%
+  filter(
+    !is.na(netDist_cluster),
+    metric %in% il_comparison_metrics
+  ) %>%
+  summarize_metrics(
+    group_vars = "netDist_cluster"
+  )
+
+make_metric_table(
+  summary_data = il_netDist_cluster_summary.df,
+  title = "Illinois comparison of pharmacy-distance methods by updated urbanicity catgory",
+  group_col = "metric",
+  row_col = "netDist_cluster"
+)
+
+```
+
+
+### Distance cutoffs
+
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+#  [1] "GEOID"                     "county_geoid22"            "primary_ruca"             
+#  [4] "secondary_ruca"            "primary_4lvl"              "secondary_5lvl_30pct"     
+#  [7] "dev_class"                 "popDens_sqmi"              "hhVehicle_pct"            
+# [10] "total_estimate"            "county_geoid20"            "county_fips_2020"         
+# [13] "tract_geoid22"             "min_drive_dist_miles"      "min_drive_time_mins"      
+# [16] "count_in_0p5mi_drive"      "count_in_1mi_drive"        "count_in_2mi_drive"       
+# [19] "count_in_4mi_drive"        "count_in_5mi_drive"        "count_in_10mi_drive"      
+# [22] "count_in_12mi_drive"       "NCPDPID_popCentroid_miles" "NCPDPID_drive_miles"      
+# [25] "NCPDPID_foot_miles"        "NCPDPID_drive_min"         "NCPDPID_foot_min"         
+# [28] "pharmacy_count_15min"      "mmsa_category"             "central"                  
+# [31] "cbsa_urban"                "popDens_4lvl"              "secondary_density"        
+# [34] "metric_id"                 "value"                     "metric"                   
+# [37] "cluster"                   "cluster_5k"                "netDist_cluster"          
+
+il_tracts.df <- pivot_wider(
+  il_tract_metrics_long_v2.df,
+  id_cols = "GEOID",
+  names_from = "metric",
+  values_from = "value"
+  )
+
+il_netDist_cluster.df <- dplyr::filter(il_tract_metrics_long_v2.df, metric %in% "Minimum driving miles") %>% select(c("GEOID", "netDist_cluster"))
+
+il_tracts.df <- merge(
+  il_tracts.df, il_netDist_cluster.df,
+  by = "GEOID",
+  all.x = T, all.y = F
+  )
+
+# names(il_tracts.df)
+
+#  [1] "GEOID"                   "Minimum driving miles"   "Minimum walking miles"   "PW miles (PSA paper)"   
+#  [5] "PW centroid miles"       "Minimum walking minutes" "Minimum driving minutes" "PW CBG driving miles"   
+#  [9] "PW CBG driving minutes"  "netDist_cluster"        
+
+# (il_summary.df <- il_tracts.df %>% 
+#   filter(!is.na(netDist_cluster)) %>%
+#   group_by(netDist_cluster) %>%
+#   summarize(
+#     total = n(),
+#     pw_miles_0p5mi = paste0(round(sum(`PW miles (PSA paper)` > 0.5, na.rm = T) / total*100, 1), "%"),
+#     pw_miles_1mi = paste0(round(sum(`PW miles (PSA paper)` > 1, na.rm = T) / total*100, 1), "%"),
+#     pw_miles_2mi = paste0(round(sum(`PW miles (PSA paper)` > 2, na.rm = T) / total*100, 1), "%"),
+#     pw_miles_10mi = paste0(round(sum(`PW miles (PSA paper)` > 10, na.rm = T) / total*100, 1), "%"),
+#     net_miles_0p5mi = paste0(round(sum(`Minimum driving miles` > 0.5, na.rm = T) / total*100, 1), "%"),
+#     net_miles_1mi = paste0(round(sum(`Minimum driving miles` > 1, na.rm = T) / total*100, 1), "%"),
+#     net_miles_2mi = paste0(round(sum(`Minimum driving miles` > 2, na.rm = T) / total*100, 1), "%"),
+#     net_miles_10mi = paste0(round(sum(`Minimum driving miles` > 10, na.rm = T) / total*100, 1), "%"),
+#     cbg_net_miles_0p5mi = paste0(round(sum(`PW CBG driving miles` > 0.5, na.rm = T) / total*100, 1), "%"),
+#     cbg_net_miles_1mi = paste0(round(sum(`PW CBG driving miles` > 1, na.rm = T) / total*100, 1), "%"),
+#     cbg_net_miles_2mi = paste0(round(sum(`PW CBG driving miles` > 2, na.rm = T) / total*100, 1), "%"),
+#     cbg_net_miles_10mi = paste0(round(sum(`PW CBG driving miles` > 10, na.rm = T) / total*100, 1), "%")
+
+#   ))
+
+```
+
+
+```{r}
+#| label: first_plot
+#| message: false
+#| warning: false
+#| include: false
+
+il_tracts_urbanicity.df <- dplyr::filter(il_tracts.df, !is.na(netDist_cluster))
+
+chart_vals <- function(input.df, type_label) {
+
+  output_zeroes.df <- data.frame(
+    type = rep(type_label, 3),
+    miles = rep(0, 3),
+    metric = c(
+      "PW miles (PSA paper)",
+      "Minimum driving miles",
+      "PW CBG driving miles"
+      ),
+    perc = rep(1,3)
+  )
+
+  total <- nrow(input.df)
+
+  output.list <- lapply(seq(0,100, 0.1), function(mile_mark) {
+    output.df <- data.frame(
+      type = rep(type_label, 3),
+      miles = rep(mile_mark, 3),
+      metric = c(
+        "PW miles (PSA paper)",
+        "Minimum driving miles",
+        "PW CBG driving miles"
+        ),
+      perc = c(
+        sum(input.df$`PW miles (PSA paper)` > mile_mark, na.rm = T) / total,
+        sum(input.df$`Minimum driving miles` > mile_mark, na.rm = T) / total,
+        sum(input.df$`PW CBG driving miles` > mile_mark, na.rm = T) / total
+      )
+    )
+    return(output.df)
+
+  })
+
+  output.df <- iotools::fdrbind(output.list)
+
+  output.df <- rbind(
+    output_zeroes.df,
+    output.df
+  )
+
+  return(output.df)
+}
+
+overall.df <- chart_vals(il_tracts_urbanicity.df, "Overall")
+urban.df <- chart_vals(dplyr::filter(il_tracts_urbanicity.df,netDist_cluster %in% "1 — Urban"), "Urban")
+suburban.df <- chart_vals(dplyr::filter(il_tracts_urbanicity.df,netDist_cluster %in% "2 — Suburban"), "Suburban")
+rural.df <- chart_vals(dplyr::filter(il_tracts_urbanicity.df,netDist_cluster %in% "3 — Rural"), "Rural")
+
+total.df <- rbind(overall.df, urban.df, suburban.df, rural.df)
+
+total.df$metric_fac <- factor(
+  total.df$metric,
+  levels = c(
+    "Overall",
+    "Urban",
+    "Suburban",
+    "Rural"
+  ),
+  labels = c(
+    "Overall",
+    "Urban",
+    "Suburban",
+    "Rural"
+  )
+)
+
+# head(total.df, 20)
+# View(total.df)
+
+library(ggplot2)
+
+ggplot2::ggplot(
+  total.df,
+  aes(
+    x = miles,
+    y = perc,
+    col = metric
+  )
+  ) +
+  geom_line() +
+  facet_wrap(
+    vars(type),
+    ncol = 2
+  ) + 
+  xlim(0,10) +
+  xlab("Miles") +
+  # scale_x_continuous(
+  #   breaks = seq(0, 10, 1),
+  #   minor_breaks = seq(0, 10, 0.5)) +
+  theme_minimal()
+
+```
+
+
+
+
+```{r}
+#| label: Interactive_comparison_plot
+#| message: false
+#| warning: false
+#| echo: false
+
+# =============================================================================
+# Interactive comparison plot
+# =============================================================================
+
+library(ggplot2)
+library(plotly)
+library(scales)
+
+# -----------------------------------------------------------------------------
+# Prepare plotting data
+# -----------------------------------------------------------------------------
+
+total.df$type <- factor(
+  total.df$type,
+  levels = c(
+    "Overall",
+    "Urban",
+    "Suburban",
+    "Rural"
+  )
+)
+
+total.df$metric <- factor(
+  total.df$metric,
+  levels = c(
+    "PW miles (PSA paper)",
+    "Minimum driving miles",
+    "PW CBG driving miles"
+  )
+)
+
+# -----------------------------------------------------------------------------
+# Build ggplot
+# -----------------------------------------------------------------------------
+
+p <- ggplot(
+  total.df,
+  aes(
+    x = miles,
+    y = perc,
+    color = metric,
+    group = metric
+  )
+) +
+  geom_line(
+    linewidth = 0.8
+  ) +
+  facet_wrap(
+    vars(type),
+    ncol = 2
+  ) +
+  coord_cartesian(
+    xlim = c(0, 10),
+    ylim = c(0, 1)
+  ) +
+  scale_x_continuous(
+    breaks = seq(0, 10, 1)
+  ) +
+  scale_y_continuous(
+    breaks = seq(0, 1, 0.1),
+    labels = scales::label_percent(
+      accuracy = 1
+    )
+  ) +
+  labs(
+    x = "Distance (miles)",
+    y = "Percent of tracts with greater distance",
+    color = NULL
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    panel.grid.minor = element_blank()
+  )
+
+# -----------------------------------------------------------------------------
+# Convert to Plotly
+# -----------------------------------------------------------------------------
+
+interactive_plot <- ggplotly(
+  p,
+  tooltip = c(
+    "x",
+    "y",
+    "colour"
+  )
+)
+
+# -----------------------------------------------------------------------------
+# Identify facet axes
+# -----------------------------------------------------------------------------
+
+x_axes <- grep(
+  "^xaxis",
+  names(interactive_plot$x$layout),
+  value = TRUE
+)
+
+y_axes <- grep(
+  "^yaxis",
+  names(interactive_plot$x$layout),
+  value = TRUE
+)
+
+# -----------------------------------------------------------------------------
+# Create settings for vertical hover
+# -----------------------------------------------------------------------------
+
+vertical_settings <- list(
+  hovermode = "x unified"
+)
+
+for (axis_name in x_axes) {
+  vertical_settings[[paste0(axis_name, ".showspikes")]] <- TRUE
+  vertical_settings[[paste0(axis_name, ".spikemode")]] <- "across"
+  vertical_settings[[paste0(axis_name, ".spikesnap")]] <- "cursor"
+  vertical_settings[[paste0(axis_name, ".spikethickness")]] <- 1
+}
+
+for (axis_name in y_axes) {
+  vertical_settings[[paste0(axis_name, ".showspikes")]] <- FALSE
+}
+
+# -----------------------------------------------------------------------------
+# Create settings for horizontal hover
+# -----------------------------------------------------------------------------
+
+horizontal_settings <- list(
+  hovermode = "y unified"
+)
+
+for (axis_name in x_axes) {
+  horizontal_settings[[paste0(axis_name, ".showspikes")]] <- FALSE
+}
+
+for (axis_name in y_axes) {
+  horizontal_settings[[paste0(axis_name, ".showspikes")]] <- TRUE
+  horizontal_settings[[paste0(axis_name, ".spikemode")]] <- "across"
+  horizontal_settings[[paste0(axis_name, ".spikesnap")]] <- "cursor"
+  horizontal_settings[[paste0(axis_name, ".spikethickness")]] <- 1
+}
+
+# -----------------------------------------------------------------------------
+# Add toggle buttons
+# -----------------------------------------------------------------------------
+
+interactive_plot <- interactive_plot |>
+  layout(
+    hovermode = "x unified",
+
+    updatemenus = list(
+      list(
+        type = "buttons",
+        direction = "right",
+
+        # Center buttons below plot
+        x = 0.5,
+        y = -0.10,
+
+        xanchor = "center",
+        yanchor = "top",
+
+        buttons = list(
+
+          list(
+            label = "Vertical: percent at distance",
+            method = "relayout",
+            args = list(
+              vertical_settings
+            )
+          ),
+
+          list(
+            label = "Horizontal: distance at percent",
+            method = "relayout",
+            args = list(
+              horizontal_settings
+            )
+          )
+
+        )
+      )
+    ),
+
+    # Put legend below buttons
+    legend = list(
+      orientation = "h",
+      x = 0.5,
+      y = -0.23,
+      xanchor = "center"
+    ),
+
+    # Make enough room underneath the plot
+    margin = list(
+      b = 140
+    )
+  )
+
+# -----------------------------------------------------------------------------
+# Set initial spike behavior
+# -----------------------------------------------------------------------------
+
+for (axis_name in x_axes) {
+  interactive_plot$x$layout[[axis_name]]$showspikes <- TRUE
+  interactive_plot$x$layout[[axis_name]]$spikemode <- "across"
+  interactive_plot$x$layout[[axis_name]]$spikesnap <- "cursor"
+  interactive_plot$x$layout[[axis_name]]$spikethickness <- 1
+}
+
+for (axis_name in y_axes) {
+  interactive_plot$x$layout[[axis_name]]$showspikes <- FALSE
+}
+
+# -----------------------------------------------------------------------------
+# Display
+# -----------------------------------------------------------------------------
+
+interactive_plot
+```
+
+### Percentages using previous cutoffs
+
+```{r}
+# #| label: psa_old_defs
+# #| echo: false
+
+# # il_tracts_urbanicity.df <- dplyr::filter(il_tracts.df, !is.na(netDist_cluster))
+
+# # chart_vals <- function(input.df, type_label) {
+
+# #   output_zeroes.df <- data.frame(
+# #     type = rep(type_label, 3),
+# #     miles = rep(0, 3),
+# #     metric = c(
+# #       "PW miles (PSA paper)",
+# #       "Minimum driving miles",
+# #       "PW CBG driving miles"
+# #       ),
+# #     perc = rep(1,3)
+# #   )
+
+# #   total <- nrow(input.df)
+
+# #   output.list <- lapply(seq(0,100, 0.1), function(mile_mark) {
+# #     output.df <- data.frame(
+# #       type = rep(type_label, 3),
+# #       miles = rep(mile_mark, 3),
+# #       metric = c(
+# #         "PW miles (PSA paper)",
+# #         "Minimum driving miles",
+# #         "PW CBG driving miles"
+# #         ),
+# #       perc = c(
+# #         sum(input.df$`PW miles (PSA paper)` > mile_mark, na.rm = T) / total,
+# #         sum(input.df$`Minimum driving miles` > mile_mark, na.rm = T) / total,
+# #         sum(input.df$`PW CBG driving miles` > mile_mark, na.rm = T) / total
+# #       )
+# #     )
+
+# names(il_tracts.df)
+# nrow(il_tracts.df)
+
+# #  [1] "GEOID"                   "Minimum driving miles"   "Minimum walking miles"   "PW miles (PSA paper)"   
+# #  [5] "PW centroid miles"       "Minimum walking minutes" "Minimum driving minutes" "PW CBG driving miles"   
+# #  [9] "PW CBG driving minutes"  "netDist_cluster"        
+
+# unique(il_tracts.df$netDist_cluster)
+
+# # [1] 2 — Suburban 3 — Rural    1 — Urban    <NA>        
+# # Levels: 1 — Urban 2 — Suburban 3 — Rural
+
+# # get income info
+# tunnel_pid <- start_ssh_tunnel()
+# con <- set_maindb_conn()
+
+# tract_attributes2.df <- DBI::dbGetQuery(
+#   con,
+#   '
+#   SELECT
+#     "GEOID",
+#     "lowIncome_tract",
+#     hhsize_vehicle_none_estimate
+#   FROM admin.tract_attributes_acs5_18to22
+#   '
+# ) |> as.data.table()
+# tract_attributes2.df$low_tract <- ifelse(tract_attributes2.df$hhsize_vehicle_none_estimate >= 100 & lowIncome_tract %in% 1, 1, 0)
+
+# il_tracts.df <- merge(
+#   il_tracts.df, tract_attributes
+# )
+
+# il_tracts.df %>%
+#   dplyr::filter(
+#     !is.na(netDist_cluster) & is.na(tract_a)
+#   ) %>% dplyr::group_by(
+#     netDist_cluster
+#   ) %>%
+#     summarise(
+#       total = n()
+#       psa_paper_psas = paste0(round(sum(ifelse(
+#         low_tract %in% 1 & `PW centroid miles` > 0.5, 1, 
+#         ifelse(
+#           netDist_cluster %in% "1 — Urban" & `PW centroid miles` > 1, 1, 
+#           ifelse(
+#             netDist_cluster %in% "2 — Suburban" & `PW centroid miles` > 2, 1, 
+#             ifelse(
+#               netDist_cluster %in% "3 — Rural" & `PW centroid miles` > 10, 1, 
+#             )
+#           )
+#         )
+#       ), na.rm = T) / total * 100, 1), "%")
+#     )
+
+```
+
+
+
+```{r}
+#| label: save-pw-distance-by-urbanicity
+#| include: false
+#| message: false
+#| warning: false
+
+library(ggplot2)
+library(dplyr)
+library(scales)
+
+# Static plot: population-weighted distance by urbanicity
+pw_urbanicity_plot <- total.df %>%
+  filter(
+    metric == "PW miles (PSA paper)",
+    type %in% c("Urban", "Suburban", "Rural")
+  ) %>%
+  mutate(
+    type = factor(
+      type,
+      levels = c("Urban", "Suburban", "Rural")
+    )
+  ) %>%
+  ggplot(
+    aes(
+      x = miles,
+      y = perc,
+      color = type
+    )
+  ) +
+  geom_line(
+    linewidth = 1.2
+  ) +
+  coord_cartesian(
+    xlim = c(0, 10),
+    ylim = c(0, 1)
+  ) +
+  scale_x_continuous(
+    breaks = seq(0, 10, 1)
+  ) +
+  scale_y_continuous(
+    breaks = seq(0, 1, 0.1),
+    labels = scales::label_percent(
+      accuracy = 1
+    )
+  ) +
+  scale_color_manual(
+    values = c(
+      "Urban" = urbanicity_colors[["1 — Urban"]],
+      "Suburban" = urbanicity_colors[["2 — Suburban"]],
+      "Rural" = urbanicity_colors[["3 — Rural"]]
+    )
+  ) +
+  labs(
+    x = "Population-weighted distance to nearest pharmacy (miles)",
+    y = "Percent of tracts with greater distance",
+    color = NULL
+  ) +
+  theme_minimal(
+    base_size = 18
+  ) +
+  theme(
+    legend.position = "bottom",
+    panel.grid.minor = element_blank(),
+    legend.text = element_text(size = 16),
+    axis.title = element_text(size = 18),
+    axis.text = element_text(size = 15)
+  )
+
+# Save at standard widescreen PowerPoint dimensions (16:9)
+ggsave(
+  filename = "pw_distance_by_urbanicity.png",
+  plot = pw_urbanicity_plot,
+  width = 13.333,
+  height = 7.5,
+  units = "in",
+  dpi = 300,
+  bg = "white"
+)
+
+pw_urbanicity_plot
+```
+
+

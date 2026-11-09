@@ -480,6 +480,7 @@ pharmacy_locations <- openxlsx::read.xlsx(
 ) |>
   as.data.table()
 
+
 pharmacy_locations[, `:=`(
   AddressKey = as.character(AddressKey),
   latitude = as.numeric(latitude),

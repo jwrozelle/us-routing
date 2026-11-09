@@ -1,0 +1,31 @@
+OSRM_URL= # This is the IP address of the OSRM server being used
+DATA_ROOT= # I have a data root, where all projects are stored - this is rarely used
+SCRATCH_ROOT= # again, in my directory, all local data - including the repository - is stored on a scratch drive
+
+POSTGRES_IP= # IP address for postgresql server
+POSTGRES_USER= # Username for postgresql user
+POSTGRES_PW= # Password for postgresql user
+
+SCRATCH_DIR = # The mounted scratch directory
+PRO_DIR = # Some data I reference comes from an old drive, this will be depreciated eventually.
+
+R_LIBS_USER= # the package library for this user
+
+CENSUS_API_KEY = # API Key for the census
+
+OG_MEDICARE_REPO_DIR = # The location of an old repository where some data is temporarily sourced from - this will be phased out.
+
+R_KEYRING_BACKEND=file # Can leave this as is, keyring references are being phased out of this repo.
+
+CONTABO_PW= # password, in my case, for the machine on which the postgresql database lives
+
+REPO_DIR= # a file path that points at this directory
+
+ANTHROPIC_API_KEY = # self explanatory
+ANTHROPIC_BASE_URL = https://api.anthropic.com/v1
+
+BOX_CLIENT_ID = # Client ID created in box developer dashboard
+BOX_CLIENT_SECRET = # Client password for said client_id
+
+
+
