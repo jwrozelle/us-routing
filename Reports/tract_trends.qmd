@@ -1,0 +1,433 @@
+
+---
+title: "PSA Trends by Race/Ethnicity and Urbanicity — Database Diagnostics"
+format: html
+execute:
+  echo: false
+  message: false
+  warning: false
+---
+
+```{r}
+#| label: psa-trends
+#| fig-width: 10
+#| fig-height: 7.5
+
+library(DBI)
+library(RPostgres)
+library(dplyr)
+library(ggplot2)
+library(scales)
+
+# ============================================================
+# 1. Database connection
+# ============================================================
+
+# Find repository root
+repo_root <- normalizePath(getwd())
+
+while (!file.exists(file.path(
+  repo_root, "R", "functions", "db_functions.R"
+))) {
+  parent <- dirname(repo_root)
+
+  if (identical(parent, repo_root)) {
+    stop("Cannot find us-routing repository root.")
+  }
+
+  repo_root <- parent
+}
+
+# Load environment and existing database functions
+readRenviron(file.path(repo_root, ".Renviron"))
+
+source(file.path(
+  repo_root, "R", "functions", "db_functions.R"
+))
+
+# Reuse existing SSH tunnel, or start if needed
+con <- tryCatch(
+  set_conn("pharmacy"),
+  error = function(e) {
+
+    if (!grepl(
+      "connection refused",
+      conditionMessage(e),
+      ignore.case = TRUE
+    )) {
+      stop(e)
+    }
+
+    start_ssh_tunnel()
+    set_conn("pharmacy")
+  }
+)
+
+stopifnot(DBI::dbIsValid(con))
+
+
+# ============================================================
+# 2. Locate updated PSA table
+# ============================================================
+
+table_locations <- DBI::dbGetQuery(con, "
+  SELECT n.nspname AS table_schema
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n
+    ON n.oid = c.relnamespace
+  WHERE c.relname = 'tract20_pw_pharshort_by_year'
+    AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+")
+
+if (nrow(table_locations) != 1) {
+  stop(
+    "Expected one tract20_pw_pharshort_by_year table; found ",
+    nrow(table_locations),
+    ". Schemas: ",
+    paste(table_locations$table_schema, collapse = ", ")
+  )
+}
+
+source_schema <- table_locations$table_schema[1]
+
+source_table <- as.character(
+  DBI::dbQuoteIdentifier(
+    con,
+    DBI::Id(
+      schema = source_schema,
+      table = "tract20_pw_pharshort_by_year"
+    )
+  )
+)
+
+
+# ============================================================
+# 3. Verify year availability
+# ============================================================
+
+year_check <- DBI::dbGetQuery(con, sprintf("
+  SELECT
+    data_year::integer AS year,
+    COUNT(*) AS n,
+    COUNT(*) FILTER (
+      WHERE \"pw_pharShort\" IS NOT NULL
+    ) AS n_valid
+  FROM %s
+  WHERE data_year::integer BETWEEN 2010 AND 2026
+  GROUP BY data_year
+  ORDER BY data_year
+", source_table))
+
+missing_years <- setdiff(
+  2010:2026,
+  year_check$year[year_check$n_valid > 0]
+)
+
+if (length(missing_years) > 0) {
+  stop(
+    "Missing valid PSA data for: ",
+    paste(missing_years, collapse = ", ")
+  )
+}
+
+
+# ============================================================
+# 4. Retrieve PSA outcomes and ACS classifications
+# ============================================================
+
+# PSA source:
+#   tract20_pw_pharshort_by_year
+#
+# Race/ethnicity:
+#   admin.tract_attributes_acs5_18to22
+#   raceEth_majority_3
+#
+# Urbanicity:
+#   admin.tract_attributes_acs5_18to22
+#   dev_class
+#
+# pw_pharShort is Boolean:
+#   TRUE  = PSA
+#   FALSE = Not PSA
+#   NULL  = Excluded
+#
+# ACS classifications are fixed across years.
+
+tract_summary <- DBI::dbGetQuery(con, sprintf("
+  SELECT
+    p.data_year::integer AS year,
+    a.\"raceEth_majority_3\" AS race_eth,
+    a.\"dev_class\" AS dev_class,
+
+    COUNT(DISTINCT p.tract_geoid)::integer AS n,
+
+    COUNT(DISTINCT p.tract_geoid) FILTER (
+      WHERE p.\"pw_pharShort\" IS TRUE
+    )::integer AS n_psa
+
+  FROM %s p
+
+  JOIN admin.tract_attributes_acs5_18to22 a
+    ON p.tract_geoid::text = a.\"GEOID\"::text
+
+  WHERE p.data_year::integer BETWEEN 2010 AND 2026
+    AND p.\"pw_pharShort\" IS NOT NULL
+    AND a.\"dev_class\" IN (
+      'urban', 'suburban', 'rural'
+    )
+
+  GROUP BY
+    p.data_year,
+    a.\"raceEth_majority_3\",
+    a.\"dev_class\"
+
+  ORDER BY
+    year, race_eth, dev_class
+", source_table))
+
+DBI::dbDisconnect(con)
+
+if (nrow(tract_summary) == 0) {
+  stop("No matching tract-year observations found.")
+}
+
+
+# ============================================================
+# 5. Original race/ethnicity classifications
+# ============================================================
+
+# raceEth_majority_3 already incorporates the
+# combined Indigenous population:
+# non-Hispanic American Indian/Alaska Native +
+# non-Hispanic Native Hawaiian/Pacific Islander.
+
+raceEth_palette <- c(
+  "White" = "#1f77b4",
+  "Black" = "#ff7f0e",
+  "Latinx" = "#2ca02c",
+  "Indigenous" = "#d62728",
+  "Asian" = "#9467bd",
+  "Diverse" = "#8c564b"
+)
+
+tract_summary <- tract_summary %>%
+  mutate(
+    tractMajority = case_when(
+      race_eth == "nh_white" ~ "White",
+      race_eth == "nh_black" ~ "Black",
+      race_eth == "hispanic" ~ "Latinx",
+      race_eth == "nh_native" ~ "Indigenous",
+      race_eth == "nh_asian" ~ "Asian",
+      race_eth == "no majority" ~ "Diverse",
+      TRUE ~ NA_character_
+    ),
+    tractMajority = factor(
+      tractMajority,
+      levels = names(raceEth_palette)
+    )
+  ) %>%
+  filter(!is.na(tractMajority))
+
+if (nrow(tract_summary) == 0) {
+  stop("No observations matched the ACS classifications.")
+}
+
+
+# ============================================================
+# 6. Summarize PSA prevalence by group and year
+# ============================================================
+
+# Race/ethnicity within each urbanicity category
+by_race <- tract_summary %>%
+  group_by(year, dev_class, tractMajority) %>%
+  summarise(
+    n = sum(n),
+    n_psa = sum(n_psa),
+    .groups = "drop"
+  )
+
+# Race/ethnicity across all neighborhoods
+race_overall <- by_race %>%
+  group_by(year, tractMajority) %>%
+  summarise(
+    n = sum(n),
+    n_psa = sum(n_psa),
+    .groups = "drop"
+  ) %>%
+  mutate(dev_class = "Overall")
+
+# Combine individual race/ethnicity trends
+combined_summary <- bind_rows(
+  by_race,
+  race_overall
+) %>%
+  mutate(
+    proportion_shortage = n_psa / n
+  )
+
+
+# ============================================================
+# 7. Overall trend for each panel
+# ============================================================
+
+combined_overall <- bind_rows(
+
+  # Overall trend within urbanicity
+  by_race %>%
+    group_by(year, dev_class) %>%
+    summarise(
+      n = sum(n),
+      n_psa = sum(n_psa),
+      .groups = "drop"
+    ),
+
+  # Overall national trend
+  by_race %>%
+    group_by(year) %>%
+    summarise(
+      n = sum(n),
+      n_psa = sum(n_psa),
+      .groups = "drop"
+    ) %>%
+    mutate(dev_class = "Overall")
+
+) %>%
+  mutate(
+    proportion_shortage = n_psa / n
+  )
+
+
+# ============================================================
+# 8. Figure labels and ordering
+# ============================================================
+
+custom_labels <- c(
+  "Overall" = "All Neighborhoods",
+  "urban" = "Urban Neighborhoods",
+  "suburban" = "Suburban Neighborhoods*",
+  "rural" = "Rural Neighborhoods"
+)
+
+combined_summary$dev_class <- factor(
+  combined_summary$dev_class,
+  levels = names(custom_labels)
+)
+
+combined_overall$dev_class <- factor(
+  combined_overall$dev_class,
+  levels = names(custom_labels)
+)
+
+
+# ============================================================
+# 9. Plot: 2010–2026
+# ============================================================
+
+appx2 <- ggplot() +
+
+  # Trends by neighborhood racial/ethnic majority
+  geom_line(
+    data = combined_summary,
+    aes(
+      x = year,
+      y = proportion_shortage,
+      color = tractMajority,
+      group = tractMajority
+    ),
+    linewidth = 1
+  ) +
+
+  geom_point(
+    data = combined_summary,
+    aes(
+      x = year,
+      y = proportion_shortage,
+      color = tractMajority
+    ),
+    size = 1.6
+  ) +
+
+  # Overall trend (black dotted line)
+  geom_line(
+    data = combined_overall,
+    aes(
+      x = year,
+      y = proportion_shortage,
+      color = "Overall Trend"
+    ),
+    linewidth = 0.8,
+    linetype = "dotted"
+  ) +
+
+  geom_point(
+    data = combined_overall,
+    aes(
+      x = year,
+      y = proportion_shortage,
+      color = "Overall Trend"
+    ),
+    size = 2
+  ) +
+
+  # Y-axis: 0–60%, in increments of 5 percentage points
+  scale_y_continuous(
+    labels = scales::percent_format(),
+    breaks = seq(0, 0.60, by = 0.05),
+    expand = c(0, 0)
+  ) +
+
+  # X-axis: 2010–2026
+  scale_x_continuous(
+    breaks = seq(2010, 2026, by = 2),
+    limits = c(2010, 2027),
+    expand = c(0, 0)
+  ) +
+
+  # Clip values above 60% without removing underlying data
+  coord_cartesian(
+    ylim = c(0, 0.60),
+    clip = "on"
+  ) +
+
+  scale_color_manual(
+    values = c(
+      raceEth_palette,
+      "Overall Trend" = "black"
+    ),
+    breaks = c(
+      names(raceEth_palette),
+      "Overall Trend"
+    )
+  ) +
+
+  facet_wrap(
+    ~ dev_class,
+    nrow = 2,
+    ncol = 2,
+    labeller = as_labeller(custom_labels)
+  ) +
+
+  labs(
+    x = "Year",
+    y = "Proportion of Neighborhoods that are PSAs, %",
+    color = NULL
+  ) +
+
+  theme_minimal() +
+
+  theme(
+    panel.grid.major.y = element_line(
+      color = "gray",
+      linewidth = 0.5
+    ),
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank(),
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    ),
+    legend.position = "right"
+  )
+
+appx2
+```

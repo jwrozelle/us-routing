@@ -375,10 +375,42 @@ for (statefp in states_pending) {
       )
     )
 
-    zsum <- zsum[
-      !is.na(pw_pop_sum) &
-      pw_pop_sum > 0
+    
+    ## Validate and filter raster zones ####
+
+    # Zone 0 is the unassigned raster background.
+    # Valid CBG zones are numbered 1 through nrow(cbg.sf).
+
+    n_background <- sum(
+      is.na(zsum$zone_id) | zsum$zone_id == 0
+    )
+
+    if (n_background > 0L) {
+      message(
+        "Excluding ", n_background,
+        " unassigned raster zone(s)."
+      )
+    }
+
+    # Only unexpected nonzero identifiers should cause an error.
+    unexpected_zones <- zsum[
+      !is.na(zone_id) &
+        zone_id != 0 &
+        !(zone_id %in% cbg.sf$zone_id)
     ]
+
+    if (nrow(unexpected_zones) > 0L) {
+      print(unexpected_zones)
+      stop("Zonal results contain unrecognized CBG zone IDs.")
+    }
+
+    # Retain only valid CBG zones with positive population.
+    zsum <- zsum[
+      zone_id %in% cbg.sf$zone_id &
+        is.finite(pw_pop_sum) &
+        pw_pop_sum > 0
+    ]
+
   }
 
 
@@ -423,6 +455,10 @@ for (statefp in states_pending) {
       zsum$zone_id,
       cbg.sf$zone_id
     )
+
+    if (anyNA(idx)) {
+      stop("Some weighted centroids could not be matched to CBGs.")
+    }
 
     out.dt$centroid_lon[idx] <- pw_xy[, 1]
     out.dt$centroid_lat[idx] <- pw_xy[, 2]
