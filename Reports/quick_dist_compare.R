@@ -230,3 +230,133 @@ message(
 
 DBI::dbDisconnect(con)
 close_ssh_tunnel(tunnel_pid)
+
+
+## 8. Load Medicare monthly prescription data from Box ####
+
+# Same source and method as db_analysis/medicare/mc_ncpdp_characteristics.R.
+# The file is accessed through a shared link, so the shared-link context is
+# passed in the BoxApi header alongside the boxr OAuth token.
+#
+# box_auth() uses BOX_CLIENT_ID / BOX_CLIENT_SECRET from .Renviron and caches
+# the token in ~/.boxr-oauth after the first browser authorization.
+
+library(boxr)
+library(httr)
+library(openxlsx)
+
+### Authenticate ####
+boxr::box_auth()
+
+
+### Download ####
+medicare_box_url <- "https://app.box.com/s/1alou6kpdjts6hrld05igucn1euvmwfr"
+medicare_file_id <- "2498216913194"
+
+medicare_tmp <- tempfile(fileext = ".xlsx")
+
+medicare_response <- httr::GET(
+  paste0(
+    "https://api.box.com/2.0/files/",
+    medicare_file_id,
+    "/content"
+  ),
+  httr::config(
+    token = getOption("boxr.token")
+  ),
+  httr::add_headers(
+    BoxApi = paste0("shared_link=", medicare_box_url)
+  ),
+  httr::write_disk(
+    medicare_tmp,
+    overwrite = TRUE
+  )
+)
+
+httr::stop_for_status(medicare_response, task = "download Medicare file from Box")
+
+
+### Read ####
+all_ncpdp_month_0929.df <- openxlsx::read.xlsx(medicare_tmp)
+
+unlink(medicare_tmp)
+
+
+### Standardize NCPDP IDs ####
+
+# NCPDP IDs are 7-character text. Excel may store them as numbers and drop
+# leading zeros, so pad back to 7 before joining to retail_ncpdp.dt.
+
+all_ncpdp_month_0929.df$NCPDP_ID <- {
+  x <- all_ncpdp_month_0929.df$NCPDP_ID
+  out <- if (is.numeric(x)) sprintf("%.0f", x) else trimws(as.character(x))
+  out[is.na(x)] <- NA_character_
+  short <- !is.na(out) & nchar(out) < 7
+  out[short] <- paste0(strrep("0", 7 - nchar(out[short])), out[short])
+  out
+}
+
+if (anyDuplicated(all_ncpdp_month_0929.df$NCPDP_ID)) {
+  warning("Duplicate NCPDP_ID values in Medicare monthly file.")
+}
+
+message(
+  "Loaded all_ncpdp_month_0929.df: ",
+  format(nrow(all_ncpdp_month_0929.df), big.mark = ","), " NCPDP IDs",
+  if (exists("retail_ncpdp.dt")) {
+    paste0(
+      "; ",
+      sum(all_ncpdp_month_0929.df$NCPDP_ID %in% retail_ncpdp.dt$ncpdp_provider_id),
+      " match retail_ncpdp.dt."
+    )
+  } else {
+    " (retail_ncpdp.dt not loaded; match check skipped)."
+  }
+)
+
+# process the data using updated rules
+message(paste0("There are a total of ", nrow(all_ncpdp_month_0929.df)), " ncpdp IDs in the medicare data.")
+
+## 9. Merge retail definitions into Medicare monthly data ####
+
+# Left join: keep every row of all_ncpdp_month_0929.df; Medicare NCPDP IDs
+# absent from Provider Information get NA retail definitions.
+
+if (!exists("retail_ncpdp.dt")) {
+  stop("retail_ncpdp.dt not found. Run sections 1-6 first.")
+}
+
+mc_retail_cols <- grep("^type_", names(retail_ncpdp.dt), value = TRUE)
+
+mc_retail.df <- merge(
+  all_ncpdp_month_0929.df,
+  as.data.frame(retail_ncpdp.dt)[, c("ncpdp_provider_id", mc_retail_cols)],
+  by.x = "NCPDP_ID",
+  by.y = "ncpdp_provider_id",
+  all.x = TRUE,
+  all.y = FALSE,
+  sort = FALSE
+)
+
+
+### Validate ####
+if (nrow(mc_retail.df) != nrow(all_ncpdp_month_0929.df)) {
+  stop(
+    "Merge changed Medicare row count: ",
+    nrow(all_ncpdp_month_0929.df), " -> ", nrow(mc_retail.df), "."
+  )
+}
+
+n_unmatched <- sum(is.na(mc_retail.df[[mc_retail_cols[1]]]))
+
+message(
+  "Merged ", length(mc_retail_cols), " retail definitions into ",
+  format(nrow(mc_retail.df), big.mark = ","), " Medicare rows; ",
+  n_unmatched, " NCPDP IDs have no retail classification."
+)
+
+
+
+
+
+
